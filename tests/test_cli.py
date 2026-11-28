@@ -125,3 +125,40 @@ def test_q8_edit_preserves_previous_output(tmp_path):
             denoiser="q8",
         )
     assert output.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("denoiser", ["q4", "q8"])
+def test_missing_pack_reports_selected_asset_before_cuda(
+    denoiser, tmp_path, monkeypatch, capsys
+):
+    from infeream import cli
+    from infeream.adapters.h3.assets import denoiser_filename
+    from infeream.runtime.cuda_allocator import NativeAllocatorLimit
+
+    output = tmp_path / "out.png"
+    output.write_bytes(b"previous")
+    monkeypatch.setattr(
+        NativeAllocatorLimit, "install", lambda *_: pytest.fail("CUDA setup attempted")
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "infeream-h3",
+            "image",
+            "--denoiser",
+            denoiser,
+            "--pack",
+            str(tmp_path / "missing"),
+            "--prompt",
+            "lake",
+            "--output",
+            str(output),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    captured = capsys.readouterr()
+    assert exc.value.code == 2 and captured.out == ""
+    assert denoiser_filename(denoiser) in captured.err
+    assert output.read_bytes() == b"previous"

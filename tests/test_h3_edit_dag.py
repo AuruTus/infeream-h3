@@ -63,18 +63,27 @@ def test_capped_edit_records_admission_and_accepts_witnessed_first_allocation_oo
     from types import SimpleNamespace
     from infeream.workflows.h3_image import capped_request
 
-    limit = SimpleNamespace(requested_mib=384)
+    def assess(report, *, raised_oom, allow_unmapped_oom):
+        assert report is None and raised_oom and allow_unmapped_oom
+        return {"outcome": "cuda_oom"}
+
+    def fail(**options):
+        raise torch.OutOfMemoryError("allocation failed")
+
+    limit = SimpleNamespace(requested_mib=384, device="cuda:0", assess=assess)
     monkeypatch.setattr(
         capped_request.NativeAllocatorLimit,
         "install_auto",
         lambda cap: (limit, 1 << 30),
     )
     monkeypatch.setattr(
-        capped_request, "_render_with_limit", lambda render, args, limit, **kw: kw
+        capped_request, "local_pack_identity", lambda pack, denoiser: "test-pack"
     )
     receipt = render_capped(
-        None,
+        fail,
         dict(
+            pack=tmp_path,
+            diagnostics=None,
             prompt="edit",
             width=512,
             height=512,
@@ -83,7 +92,8 @@ def test_capped_edit_records_admission_and_accepts_witnessed_first_allocation_oo
         ),
         512,
     )
-    assert receipt["auto"] is True
+    assert receipt["allocator_limit"]["outcome"] == "cuda_oom"
+    assert not (tmp_path / "out.png").exists()
     assert receipt["edit_budget"] == {
         "user_ceiling_mib": 512,
         "enforced_mib": 384,

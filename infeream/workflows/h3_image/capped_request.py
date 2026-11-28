@@ -13,36 +13,28 @@ from infeream.workflows.h3_image.session import _stage_request_files, _validate_
 
 def render_capped(render, arguments: dict, cap_mib: int) -> dict:
     _validate_request(arguments["prompt"], arguments["width"], arguments["height"])
-    if arguments.get("reference_image") is not None:
-        if (
-            Path(arguments["output"]).resolve()
-            == Path(arguments["reference_image"]).resolve()
-        ):
-            raise ValueError("Supply a separate output path for the edited image")
-        limit, free = NativeAllocatorLimit.install_auto(cap_mib)
-        return _render_with_limit(
-            render,
-            arguments,
-            limit,
-            auto=True,
-            edit_budget={
-                "user_ceiling_mib": cap_mib,
-                "free_device_bytes_before_install": free,
-                "enforced_mib": limit.requested_mib,
-            },
-        )
-    else:
-        limit = NativeAllocatorLimit.install(cap_mib)
-    return _render_with_limit(render, arguments, limit)
-
-
-def _render_with_limit(render, arguments, limit, *, auto=False, edit_budget=None):
+    reference = arguments.get("reference_image")
+    if (
+        reference is not None
+        and Path(arguments["output"]).resolve() == Path(reference).resolve()
+    ):
+        raise ValueError("Supply a separate output path for the edited image")
     pack = Path(arguments["pack"]).resolve()
     identity = {
         "pack_path": str(pack),
         "pack_stat_sha256": local_pack_identity(pack, arguments.get("denoiser", "q4")),
         "runtime_sha256": runtime_digest(),
     }
+    edit_budget = None
+    if reference is not None:
+        limit, free = NativeAllocatorLimit.install_auto(cap_mib)
+        edit_budget = {
+            "user_ceiling_mib": cap_mib,
+            "free_device_bytes_before_install": free,
+            "enforced_mib": limit.requested_mib,
+        }
+    else:
+        limit = NativeAllocatorLimit.install(cap_mib)
     with _stage_request_files(arguments["output"], arguments["diagnostics"]) as (
         image,
         diagnostics,
@@ -82,7 +74,7 @@ def _render_with_limit(render, arguments, limit, *, auto=False, edit_budget=None
                 "allocator_limit": limit.assess(
                     None,
                     raised_oom=isinstance(error, torch.OutOfMemoryError),
-                    **({"allow_unmapped_oom": True} if auto else {}),
+                    allow_unmapped_oom=edit_budget is not None,
                 ),
             }
         orders = (

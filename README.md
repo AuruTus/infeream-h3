@@ -50,7 +50,7 @@ The boat edit passed the visual checks for recoloring and scene preservation. It
 
 ## Read a run report
 
-The command publishes the output PNG after its checks succeed. Standard output contains JSON. Inspect `request_stage_order` for the executed stages, `allocator_limit.outcome` for the cap check, and `request_peak_reserved_bytes` for the PyTorch reservation peak. The allocator ceiling applies to the process's PyTorch allocator. Other device allocations and competing processes affect available memory.
+Exit status 0 means the command published the PNG and wrote a JSON report to standard output. An allocator failure leaves the previous PNG in place and writes a JSON report (exit 3 for a reported CUDA out-of-memory error, 4 for an unverified outcome). Argument, file or startup errors exit with status 2 and print a diagnostic to standard error. The redirected report file may be empty in that case. Inspect `request_stage_order` for the executed stages, `allocator_limit.outcome` for the cap check, and `request_peak_reserved_bytes` for the PyTorch reservation peak. The allocator ceiling applies to the process's PyTorch allocator. Other device allocations and competing processes affect available memory.
 
 For a missing file, check its location against the pack manifest. For an invalid reference, supply one 512 × 512 RGB image. For a CUDA startup error, verify that `python -c 'import torch; print(torch.__version__, torch.cuda.is_available())'` reports the expected installation and a visible GPU.
 
