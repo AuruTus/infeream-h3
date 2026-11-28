@@ -50,3 +50,32 @@ def test_reject_unsupported_profile(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2
+
+
+def test_repeated_reference_is_refused_before_device_access(
+    tmp_path, monkeypatch, capsys
+):
+    output = tmp_path / "out.png"
+    output.write_bytes(b"previous")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "infeream-q4",
+            "--pack",
+            "absent",
+            "--output",
+            str(output),
+            "--prompt",
+            "lake",
+            "--reference-image",
+            "one.png",
+            "--reference-image",
+            "two.png",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2 and "exactly one" in capsys.readouterr().err
+    assert output.read_bytes() == b"previous"

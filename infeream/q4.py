@@ -86,9 +86,16 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument(
-        "--reference-image", type=Path, help="One 512×512 RGB image to edit"
+        "--reference-image",
+        type=Path,
+        action="append",
+        help="One 512×512 RGB image to edit",
     )
     options = parser.parse_args()
+    if options.reference_image is not None:
+        if len(options.reference_image) != 1:
+            parser.error("Supply exactly one --reference-image per edit")
+        options.reference_image = options.reference_image[0]
     if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
         os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     try:
