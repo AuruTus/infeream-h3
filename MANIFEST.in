@@ -1,3 +1,3 @@
-include SOURCE_PROVENANCE.md SUPPORTED_FEATURES.md CONTRIBUTING.md AGENTS.md
+include SOURCE_PROVENANCE.md SUPPORTED_FEATURES.md CONTRIBUTING.md AGENTS.md RELEASE_CANDIDATE.md
 recursive-include docs *.md *.svg *.sha256
 recursive-include tests *.py

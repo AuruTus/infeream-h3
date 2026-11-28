@@ -70,3 +70,29 @@ def test_installed_generate_and_edit(tmp_path):
         with Image.open(image) as result:
             assert result.mode == "RGB" and result.size == (512, 512)
             assert hashlib.sha256(result.tobytes()).hexdigest() == expected
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(os.getenv("H3_TEST_CUDA") != "1", reason="set H3_TEST_CUDA=1")
+def test_q4_k_packed_cuda_reads_through_one_block_buffer(tmp_path):
+    import gguf
+    import numpy as np
+    from infeream.quant.gguf.weights import GGUFWeights
+
+    kind = gguf.GGMLQuantizationType.Q4_K
+    elements, size = gguf.GGML_QUANT_SIZES[kind]
+    rng = np.random.default_rng(2026)
+    packed = rng.integers(0, 256, size=(3, size), dtype=np.uint8)
+    packed[:, :4] = np.array([0.03125, 0.5], dtype="<f2").view(np.uint8)
+    path = tmp_path / "tiny.gguf"
+    writer = gguf.GGUFWriter(path, "h3")
+    writer.add_tensor("weights", packed, raw_dtype=kind)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    reader = GGUFWeights(path, decode_chunk_bytes=size, cuda_decode=True)
+    destination = torch.empty(2 * elements + 7, device="cuda")
+    reader.read_into("weights", 13, destination)
+    expected = torch.from_numpy(gguf.dequantize(packed, kind).reshape(-1))
+    assert torch.equal(destination.cpu(), expected[13 : 13 + destination.numel()])
