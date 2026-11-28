@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="344" height="76" viewBox="0 0 344 76" role="img" aria-labelledby="name">
+  <title id="name">Infeream H3</title>
+  <rect width="344" height="76" rx="14" fill="#112734"/>
+  <g fill="none" stroke-linecap="round" stroke-width="5">
+    <path d="M18 24h16l14 14h17M18 38h16l14 14h17" stroke="#68d4bd"/>
+    <path d="M18 52h16l28-28h10" stroke="#f2b669"/>
+  </g>
+  <text x="87" y="52" fill="#f3f7f5" font-family="system-ui,sans-serif" font-size="42" font-weight="650" letter-spacing="-1.7">Infeream</text>
+  <rect x="273" y="19" width="54" height="38" rx="8" fill="#254655"/>
+  <text x="300" y="45" fill="#83e0c9" text-anchor="middle" font-family="system-ui,sans-serif" font-size="22" font-weight="650">H3</text>
+</svg>

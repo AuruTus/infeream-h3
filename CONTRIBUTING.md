@@ -1,0 +1,14 @@
+# Contributing to Infeream H3
+
+Use Python 3.12 and an isolated environment. Install the package and run the synthetic CPU suite from the repository root.
+
+```bash
+python -m pip install '.[test]'
+CUDA_VISIBLE_DEVICES='' python -m pytest -q
+```
+
+For a packaging change, build both archives in a clean checkout. Install the wheel in a second virtual environment, change to a directory outside the checkout, and run `infeream-q4 --help`. With an authorized pack and a supported GPU, run the two README examples sequentially. Record the source revision, wheel digest, device, actual allocator ceiling, seed and decoded RGB digest for each trained test. [Model assets](docs/assets.md)
+
+Keep changes focused on one public behavior. Add a regression test when correcting argument validation, resource ownership or image publication. Updates to numerical operators need an independent comparison with the same trained inputs. Document intentional changes to decoded pixels before replacing a golden digest.
+
+For a bug report, give the package revision, Python and PyTorch versions, GPU and driver, task, exit status and a redacted error or JSON report. Remove local paths, private prompts and input images before sharing. For a suspected security issue, contact the maintainer privately before publishing sensitive details or reproduction data.
