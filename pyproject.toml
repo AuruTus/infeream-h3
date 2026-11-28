@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "infeream-h3"
 version = "0.1.0"
-description = "Single-GPU streamed text-to-image and single-reference editing for MiniMax H3 Image Q4"
+description = "Single-GPU streamed text-to-image and single-reference editing for the MiniMax H3 family"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -18,6 +18,7 @@ license-files = ["NOTICE", "SOURCE_PROVENANCE.md"]
 test = ["pytest>=8.3,<10"]
 
 [project.scripts]
+infeream-h3 = "infeream.cli:main"
 infeream-q4 = "infeream.q4:main"
 
 [tool.setuptools.packages.find]

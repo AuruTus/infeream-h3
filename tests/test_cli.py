@@ -23,7 +23,7 @@ def test_cli_receipt(monkeypatch, capsys):
         ["infeream-q4", "--pack", "weights", "--output", "out.png", "--prompt", "lake"],
     )
     monkeypatch.setattr(
-        "infeream.q4.render", lambda **_: {"allocator_limit": {"outcome": "completed"}}
+        "infeream.cli.render", lambda **_: {"allocator_limit": {"outcome": "completed"}}
     )
     main()
     assert (
@@ -78,4 +78,50 @@ def test_repeated_reference_is_refused_before_device_access(
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 2 and "exactly one" in capsys.readouterr().err
+    assert output.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize(
+    "selection,expected", [([], "q4"), (["--denoiser", "q8"], "q8")]
+)
+def test_family_image_selects_denoiser(monkeypatch, capsys, selection, expected):
+    from infeream import cli
+
+    def observe(**options):
+        return {
+            "denoiser": options["denoiser"],
+            "allocator_limit": {"outcome": "completed"},
+        }
+
+    monkeypatch.setattr(cli, "render", observe)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "infeream-h3",
+            "image",
+            "--pack",
+            "pack",
+            "--output",
+            "out.png",
+            "--prompt",
+            "lake",
+            *selection,
+        ],
+    )
+    cli.main()
+    assert json.loads(capsys.readouterr().out)["denoiser"] == expected
+
+
+def test_q8_edit_preserves_previous_output(tmp_path):
+    output = tmp_path / "out.png"
+    output.write_bytes(b"previous")
+    with pytest.raises(ValueError, match="requires the q4 denoiser"):
+        render(
+            tmp_path,
+            "edit",
+            output,
+            reference_image=tmp_path / "input.png",
+            denoiser="q8",
+        )
     assert output.read_bytes() == b"previous"
