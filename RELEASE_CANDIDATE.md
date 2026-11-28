@@ -51,3 +51,41 @@ All three trained 512 × 512 commands ran sequentially on the RTX 4060 Ti 8 GiB.
 | Q8 red teapot | 83.75 s | 2048 MiB | 1614 MiB |
 
 Each command recorded zero allocator retries and OOMs. These are single-run observations. Redistribution rights and publication remain maintainer decisions.
+
+## Installed edit-decoder controls, 28 November 2026
+
+Preview source `1caf1e2aece0ce3219a9f2c5900f1275806d5135` adds
+`--edit-decoder quintic-v1` for a single 512×512 Q4 reference. Omitting
+the option selects `legacy-v1`. The wheel was built from the source
+distribution and installed outside the checkout. All 66 installed Python
+modules matched both the wheel and the source revision byte for byte.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Wheel | `5930e9333e9a2a63497621e974db92c74630905910d6583fb2a3add746c3d259` |
+| Source distribution | `5a993f8f18c53f7d81eb9e3f3f2583a9ad6f9126c3ec4271cc0858e4b01305b7` |
+
+The installed CPU suite passed 26 tests with four opt-in skips. Twelve trained
+CLI commands ran serially on the RTX 4060 Ti 8 GiB. Both decoder choices passed
+the foreground and scene checks for the teapot in both orientations, the boat,
+and the bicycle in both orientations. The five legacy images matched their
+published native controls pixel for pixel. The five quintic images matched the
+versioned RGB8 goldens from independent CPU assembly. Q4 and Q8 text generation
+matched each denoiser's own direct CPU-unpack reference.
+
+| 512×512 workload | Full renders | Enforced cap | Peak reserved | Pinned pool reserved |
+| --- | ---: | ---: | ---: | ---: |
+| Q4 and Q8 text generation | 2 | 2048 MiB | 1614 MiB | 15,061,313 bytes |
+| Q4 single-reference edits with both decoders | 10 | 6144 MiB | 2112 MiB | 15,069,505 bytes |
+
+All twelve runs recorded zero allocator retries and OOMs. These controls
+qualify the listed images and edit-decoder choices. Numerical limitations
+of conditioning on other inputs are described in the [capability matrix](SUPPORTED_FEATURES.md).
+
+Both synthetic CUDA tests passed. In a separate trained decoder check, an
+injected infinity in the fifth tile caused the request to fail before
+publication. The prior PNG survived byte for byte and the failed request left
+no diagnostics. A retry in the same session reproduced all 786,432 RGB8
+channel values from an independent CPU assembly of the nine actual retry
+tiles. It also matched the original teapot quintic golden. This decoder check
+replayed the archived final latent and reserved 1586 MiB under a 6144 MiB cap.
