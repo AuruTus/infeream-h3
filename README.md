@@ -46,7 +46,9 @@ infeream-h3 image --pack "$PACK" --reference-image boat.png --output monochrome.
   --seed 2026 > edit.json
 ```
 
-The boat edit passed the visual checks for recoloring and scene preservation. Its language features and decoded color values exceeded component tolerances against the independent reference engine. Use the edit path with this fixture-specific limitation in mind. [Qualification details](SUPPORTED_FEATURES.md)
+For the opt-in 512 × 512 tile decoder, add `--edit-decoder quintic-v1` and choose a separate output filename for comparison. Omission or `--edit-decoder legacy-v1` uses the established pixels. The Python render entry point accepts the same choice as `edit_decoder`. Both choices require one Q4 edit reference. Edit reports and session diagnostics identify the choice in `edit_decoder`.
+
+With the default decoder, the boat edit passed the visual checks for recoloring and scene preservation. Its language features and decoded color values exceeded component tolerances against the independent reference engine. Use the edit path with this fixture-specific limitation in mind. [Qualification details](SUPPORTED_FEATURES.md)
 
 ## Read a run report
 

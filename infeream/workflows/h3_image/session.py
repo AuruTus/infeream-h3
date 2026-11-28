@@ -29,7 +29,11 @@ from infeream.workflows.generate_image import (
     decode_raw_image_latents,
     decoder_output_to_rgb,
 )
-from infeream.workflows.h3_image import DEFAULT_EXECUTION, _validate_request
+from infeream.workflows.h3_image import (
+    DEFAULT_EXECUTION,
+    _validate_edit_decoder,
+    _validate_request,
+)
 from infeream.workflows.h3_image.artifacts import _stage_request_files, decoded_rgb
 from infeream.workflows.h3_image.phase_graph import _RequestPhase as _RequestPhase  # noqa: PLC0414
 from infeream.workflows.h3_image.phase_graph import _run_phase_dag, run_edit_phase_dag
@@ -207,12 +211,14 @@ class Q4ImageSession:
         *,
         diagnostics: Optional[Path] = None,
         reference_image: Optional[Path] = None,
+        edit_decoder: Optional[str] = None,
     ) -> dict:
         started = perf_counter()
         with self._lock:
             if self._pack is None:
                 raise RuntimeError("Image session is closed")
             _validate_request(prompt, width, height)
+            _validate_edit_decoder(edit_decoder, reference_image)
             if reference_image is not None:
                 if (
                     self._denoiser != "q4"
@@ -255,11 +261,8 @@ class Q4ImageSession:
                         bundle,
                         started,
                         publish,
-                        **(
-                            {"reference_image": reference_image}
-                            if reference_image is not None
-                            else {}
-                        ),
+                        reference_image=reference_image,
+                        edit_decoder=edit_decoder,
                     )
             except BaseException as failure:
                 # A phase may have queued kernels before its normal synchronization.
@@ -287,6 +290,7 @@ class Q4ImageSession:
         started: float,
         publish: Callable[[], None],
         reference_image: Optional[Path] = None,
+        edit_decoder: Optional[str] = None,
     ) -> dict:
         cuda = self._device
         torch.cuda.reset_peak_memory_stats(cuda)
@@ -454,6 +458,12 @@ class Q4ImageSession:
         def decode(latents: torch.Tensor) -> torch.Tensor:
             def load_and_decode() -> torch.Tensor:
                 codec = load_image_decoder(image_dir, cuda, preallocate_tiles=True)
+                if edit_decoder == "quintic-v1":
+                    from infeream.workflows.h3_image.edit_decoder import (
+                        decode_edit_quintic_v1,
+                    )
+
+                    return decode_edit_quintic_v1(codec, latents)
                 raw = decode_raw_image_latents(codec, latents)
                 del codec
                 return decoder_output_to_rgb(raw)
@@ -493,6 +503,7 @@ class Q4ImageSession:
                 .div_(255)
             )
             edit_details = {
+                "edit_decoder": edit_decoder or "legacy-v1",
                 "processor_sha256": processor_digest,
                 "reference_rgb_sha256": source_digest,
             }
@@ -596,7 +607,9 @@ class Q4ImageSession:
             unpack=self._unpack,
             dit_dtype=self._dit_dtype,
             denoiser=self._denoiser,
-            vae_assembly="preallocated",
+            vae_assembly="quintic-v1"
+            if edit_decoder == "quintic-v1"
+            else "preallocated",
             dit_rotary=(
                 "scratch-reuse" if self._dtype == torch.bfloat16 else "out-of-place"
             ),

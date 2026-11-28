@@ -16,6 +16,8 @@ For the extracted Python modules, the source path is the same relative path at t
 
 The family CLI in `infeream/cli.py` adapts the project’s existing `infeream/q4.py`; the former module path remains a compatibility entry point. Q4 and Q8 select different packed image denoisers. Q8 text-to-image reuses the same Q4_K_M text/vision encoder, native VAE, GGUF reader and existing Q8_0 unpack kernel. These interface and asset-selection changes come from the project. [Source CLI](https://github.com/AuruTus/infeream/blob/f34d5e9e4aa26f080aa6ec8b259410adade09745/infeream/q4.py) · [Source unpacker](https://github.com/AuruTus/infeream/blob/f34d5e9e4aa26f080aa6ec8b259410adade09745/infeream/quant/gguf/cuda.py)
 
+The optional edit decoder and shared tile weights in `workflows/h3_image/{edit_decoder,tiles}.py` come from research commit `dff0a323ef2de16fa6535439d732f547058bd1da`. The public selection adapts the reviewed `e23c09a9f521172190bf88e452f09540472e4257` session integration.
+
 ## External assets
 
 Users obtain the separately licensed assets and retain their original agreements and notices with the pack.

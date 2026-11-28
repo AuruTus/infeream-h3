@@ -1,7 +1,7 @@
 """One edit-phase VAE encode with native tile blending and explicit Gaussian inputs."""
 
 from collections.abc import Callable
-from math import ceil, floor, prod
+from math import prod
 from pathlib import Path
 from typing import Optional, Union
 
@@ -13,34 +13,7 @@ from infeream.adapters.h3.reference_encoder import (
     load_reference_encoder,
 )
 from infeream.module.codecs.visual import posterior
-
-
-def _tile_axis(
-    length: int, side: int, *, device: torch.device
-) -> list[tuple[int, Tensor]]:
-    size = min(length, side)
-    if size == length:
-        return [(0, torch.ones(size, device=device, dtype=torch.float32))]
-    extent = length - size
-    target = extent / (0.75 * size)
-    lower = ceil(extent / (size - 1))
-    upper = max(1, 2 * extent // size)
-    count = min(
-        (max(lower, min(upper, i)) for i in (floor(target), ceil(target))),
-        key=lambda i: abs(1 / i - 1 / target),
-    )
-    starts = [i * extent // count for i in range(count + 1)]
-    spans = []
-    for i, start in enumerate(starts):
-        ramp = torch.ones(size, device=device, dtype=torch.float32)
-        if i:
-            n = starts[i - 1] + size - start
-            ramp[:n] = torch.arange(n, device=device) / n
-        if i + 1 < len(starts):
-            n = start + size - starts[i + 1]
-            ramp[-n:] = torch.arange(n, 0, -1, device=device) / n
-        spans.append((start, ramp * ramp * ramp * (ramp * (6 * ramp - 15) + 10)))
-    return spans
+from infeream.workflows.h3_image.tiles import _tile_axis
 
 
 def reference_moments(encoder: ReferenceEncoder, pixels: Tensor) -> Tensor:

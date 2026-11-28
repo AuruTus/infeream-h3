@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from infeream.workflows.h3_image import EDIT_DECODERS, _validate_edit_decoder
+
 
 def render(
     pack: Path,
@@ -15,8 +17,10 @@ def render(
     seed: int = 2026,
     denoiser: str = "q4",
     reference_image: Optional[Path] = None,
+    edit_decoder: Optional[str] = None,
 ) -> dict:
     """Run one qualified request and publish a PNG after allocator verification."""
+    _validate_edit_decoder(edit_decoder, reference_image)
     if denoiser not in ("q4", "q8"):
         raise ValueError("Choose the q4 or q8 H3 Image denoiser")
     if reference_image is not None and denoiser != "q4":
@@ -50,6 +54,7 @@ def render(
         seed,
         device,
         denoiser,
+        edit_decoder=None,
     ):
         with Q4ImageSession(
             pack,
@@ -75,6 +80,7 @@ def render(
                 output,
                 reference_image=reference_image,
                 diagnostics=diagnostics,
+                edit_decoder=edit_decoder,
             )
 
     return render_capped(
@@ -89,6 +95,7 @@ def render(
             height=512,
             seed=seed,
             diagnostics=None,
+            **({"edit_decoder": edit_decoder or "legacy-v1"} if edit else {}),
         ),
         6144 if edit else 2048,
     )
@@ -98,6 +105,11 @@ def _image_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--edit-decoder",
+        choices=EDIT_DECODERS,
+        help="Q4 reference edits only (default: legacy-v1)",
+    )
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument(
         "--reference-image",

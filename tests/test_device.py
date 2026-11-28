@@ -42,6 +42,18 @@ def test_installed_generate_and_edit(tmp_path):
             6144,
             "911468f4b134835cbbcebdef148abeef9d0997e3345b77c3f8e78ccaa29c932e",
         ),
+        (
+            "Make this a black-and-white photograph. Keep the boat, person, lake and trees in place.",
+            2026,
+            [
+                "--reference-image",
+                str(tmp_path / "0.png"),
+                "--edit-decoder",
+                "quintic-v1",
+            ],
+            6144,
+            "f0b2f7242e5ba6299d96f2475451ca36abe395f61fc500422131dcd007cbc334",
+        ),
     ]
     for index, (prompt, seed, extra, cap, expected) in enumerate(commands):
         image = tmp_path / f"{index}.png"
@@ -67,6 +79,12 @@ def test_installed_generate_and_edit(tmp_path):
         receipt = json.loads(worker.stdout)
         assert receipt["allocator_limit"]["outcome"] == "completed"
         assert receipt["allocator_limit"]["requested_mib"] == cap
+        if index:
+            assert receipt["edit_decoder"] == (
+                "quintic-v1" if index == 2 else "legacy-v1"
+            )
+        else:
+            assert "edit_decoder" not in receipt
         with Image.open(image) as result:
             assert result.mode == "RGB" and result.size == (512, 512)
             assert hashlib.sha256(result.tobytes()).hexdigest() == expected
