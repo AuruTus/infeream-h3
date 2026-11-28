@@ -1,10 +1,13 @@
 # Supported features
 
-| Request | Preview status | Tested configuration |
+| H3 Image request | Preview status | Tested configuration |
 | --- | --- | --- |
 | Generate from text | Supported in the tested configuration | Q4 image DiT, BF16 DiT compute, 512 × 512 RGB output, 2048 MiB process allocator ceiling |
+| Generate from text with Q8 | Pending independent release-wheel qualification | Q8_0 DiT, Q4_K_M text encoder, BF16 DiT compute, 512 × 512 RGB output, 2048 MiB ceiling |
 | Edit one reference | Developer preview with fixture-specific numerical qualification | One 512 × 512 RGB input, Q4 image DiT, FP32 DiT compute, 512 × 512 RGB output, 6144 MiB ceiling |
-| Q8, automatic planning, larger canvases, multi-reference editing, mask-conditioned editing, video and audio | Outside this preview | Separate product qualification required |
+| Q8 reference editing, automatic planning, larger canvases, multi-reference editing, mask-conditioned editing, video and audio | Outside this preview | Separate product qualification required |
+
+Model family, task and weight format are independent choices. This release implements MiniMax H3 Image. Other H3 integrations and additional weight formats need their own input contracts, fixtures and installed-wheel checks.
 
 The reference environment is Linux on WSL2, Python 3.12.4, PyTorch 2.14.0 with CUDA 13.0, and one NVIDIA RTX 4060 Ti with 8 GiB VRAM. Both workflows use projection-streamed Qwen, the six-step H3 schedule, and one request per CLI invocation. A process allocator ceiling measures memory under a specific hardware and software configuration. It does not establish a minimum physical GPU size.
 

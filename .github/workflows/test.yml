@@ -20,4 +20,5 @@ jobs:
           cp -r tests "$RUNNER_TEMP/product-tests"
           cd "$RUNNER_TEMP"
           python -m pytest -q product-tests
+          infeream-h3 image --help
           infeream-q4 --help

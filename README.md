@@ -2,9 +2,9 @@
 
 ![Infeream H3 logo](docs/assets/infeream-h3.svg)
 
-![Python 3.12](https://img.shields.io/badge/Python-3.12-31576b) ![H3 Image Q4](https://img.shields.io/badge/H3_Image-Q4-296657) ![Developer preview](https://img.shields.io/badge/status-developer_preview-80501b)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-31576b) ![MiniMax H3 family](https://img.shields.io/badge/model_family-MiniMax_H3-296657) ![Developer preview](https://img.shields.io/badge/status-developer_preview-80501b)
 
-Generate and edit images with MiniMax H3 Image on a single GPU. Infeream streams weights through reusable GPU buffers and orders the encoders, six sampling steps and decoder through an execution graph. This developer preview introduces the H3 application of Infeream's streaming runtime.
+Infeream H3 brings Infeream’s single-GPU streaming runtime to the MiniMax H3 model family. Its first integration, **H3 Image**, generates images from text and edits a single reference. The runtime streams weights through reusable GPU buffers and schedules the encoders, six sampling steps and decoder.
 
 The tested configuration uses a 512 × 512 canvas on an NVIDIA RTX 4060 Ti with 8 GiB of device memory. You supply the model files. [Supported features and limits](SUPPORTED_FEATURES.md)
 
@@ -17,14 +17,23 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install .
 export PACK=/path/to/h3-q4-pack
-infeream-q4 --help
+infeream-h3 image --help
 ```
 
 ### Generate your first image
 
 ```bash
-infeream-q4 --pack "$PACK" --output boat.png \
+infeream-h3 image --pack "$PACK" --output boat.png \
   --prompt 'A small red boat on a quiet lake.' --seed 31001 > boat.json
+```
+
+### Select the Q8 image denoiser
+
+Q4 is the default. To use Q8 for text-to-image, place the Q8 denoiser in the pack and select it explicitly. Both profiles use the same Q4 text encoder and VAE.
+
+```bash
+infeream-h3 image --denoiser q8 --pack "$PACK" --output teapot.png \
+  --prompt 'A red teapot on a wooden table.' --seed 2026 > teapot.json
 ```
 
 ### Edit the generated boat
@@ -32,7 +41,7 @@ infeream-q4 --pack "$PACK" --output boat.png \
 Use the first command's RGB PNG as the reference. This example asks for a monochrome photograph while preserving the scene.
 
 ```bash
-infeream-q4 --pack "$PACK" --reference-image boat.png --output monochrome.png \
+infeream-h3 image --pack "$PACK" --reference-image boat.png --output monochrome.png \
   --prompt 'Make this a black-and-white photograph. Keep the boat, person, lake and trees in place.' \
   --seed 2026 > edit.json
 ```
@@ -47,4 +56,4 @@ For a missing file, check its location against the pack manifest. For an invalid
 
 [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Source provenance](SOURCE_PROVENANCE.md)
 
-Use a separate virtual environment for this distribution and the upstream research package: both install the internal `infeream` namespace. Public redistribution is pending maintainer review. [Release candidate](RELEASE_CANDIDATE.md)
+The earlier `infeream-q4` command remains available for Q4 requests. Install this distribution and the upstream research package in separate virtual environments because both provide the internal `infeream` namespace. Public redistribution is pending maintainer review. [Release candidate](RELEASE_CANDIDATE.md)

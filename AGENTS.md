@@ -1,6 +1,6 @@
 # Working on Infeream H3
 
-This repository packages the H3 Image application of Infeream. The supported interface is the `infeream-q4` one-shot CLI. Start with the [quickstart](README.md) and [capability matrix](SUPPORTED_FEATURES.md). Use the [source provenance](SOURCE_PROVENANCE.md) to find the origin of extracted modules.
+This repository brings Infeream to the MiniMax H3 family. The supported entry point is `infeream-h3`; its first model command is `image`. Keep task support and denoiser quantization explicit for each model. Start with the [quickstart](README.md) and [capability matrix](SUPPORTED_FEATURES.md). Use the [source provenance](SOURCE_PROVENANCE.md) to find the origin of extracted modules.
 
 ## Where to change code
 
@@ -12,4 +12,4 @@ Start with the CPU suite in [CONTRIBUTING.md](CONTRIBUTING.md). Treat synthetic 
 
 Use `Optional` and `Union` for type annotations, and keep commits small with lowercase conventional subjects. Build public tests with synthetic inputs or an explicitly supplied local pack. Keep weights, raw tensors, benchmark captures, local machine paths and credentials out of commits and distribution archives. Review provenance and notices for new dependencies and external material.
 
-The CLI lives in `infeream/q4.py`. Follow a request into `infeream/workflows/h3_image/` for the two phase graphs and their shared session. `infeream/adapters/h3/` binds the model assets, `infeream/quant/gguf/` reads the packed weights, and `infeream/runtime/` runs the pipeline and checks the allocator. Use `SOURCE_PROVENANCE.md` when tracing code back to the research implementation.
+The CLI lives in `infeream/cli.py`. Follow a request into `infeream/workflows/h3_image/` for the image generation and editing phase graphs and their shared session. `infeream/adapters/h3/` binds the model assets, `infeream/quant/gguf/` reads the packed weights, and `infeream/runtime/` runs the pipeline and checks the allocator. Use `SOURCE_PROVENANCE.md` when tracing code back to the research implementation.
