@@ -46,3 +46,5 @@ The command publishes the output PNG after its checks succeed. Standard output c
 For a missing file, check its location against the pack manifest. For an invalid reference, supply one 512 × 512 RGB image. For a CUDA startup error, verify that `python -c 'import torch; print(torch.__version__, torch.cuda.is_available())'` reports the expected installation and a visible GPU.
 
 [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Source provenance](SOURCE_PROVENANCE.md)
+
+Use a separate virtual environment for this distribution and the upstream research package: both install the internal `infeream` namespace. Public redistribution is pending maintainer review. [Release candidate](RELEASE_CANDIDATE.md)

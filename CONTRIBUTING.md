@@ -12,3 +12,5 @@ For a packaging change, build both archives in a clean checkout. Install the whe
 Keep changes focused on one public behavior. Add a regression test when correcting argument validation, resource ownership or image publication. Updates to numerical operators need an independent comparison with the same trained inputs. Document intentional changes to decoded pixels before replacing a golden digest.
 
 For a bug report, give the package revision, Python and PyTorch versions, GPU and driver, task, exit status and a redacted error or JSON report. Remove local paths, private prompts and input images before sharing. For a suspected security issue, contact the maintainer privately before publishing sensitive details or reproduction data.
+
+Optional CUDA checks are opt-in. Use `H3_TEST_CUDA=1 python -m pytest -q -m cuda` for synthetic GPU tests. For the two trained smoke requests, install the wheel in a fresh environment, copy the tests to a directory outside the checkout, and run `H3_TEST_PACK="$PACK" python -m pytest -q -m trained` there. Run these two test groups one at a time.
