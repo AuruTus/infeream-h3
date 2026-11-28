@@ -32,3 +32,22 @@ The three trained commands ran sequentially on one RTX 4060 Ti 8 GiB. Each publi
 | Q8 text to image, red teapot | 82.30 | 2048 MiB | 1614 MiB |
 
 Every control recorded zero allocator retries and OOMs. Installed refusal probes for Q8 editing, repeated reference input and an unknown denoiser each preserved the existing destination. H3-specific licensing and project redistribution rights remain open for maintainer review. [Source provenance](SOURCE_PROVENANCE.md)
+
+## Pack diagnostics follow-up, 28 November 2026
+
+The release candidate built from `c7f9dc9045a2179970716f2c8fb8fdccc175de2a` identifies a missing selected denoiser before setting up CUDA. The wheel was built from the sdist and installed outside both checkouts with the pre-provisioned dependencies. Both console help commands passed. The CPU suite passed 19 tests with four opt-in skips, and the two separately selected synthetic CUDA tests passed.
+
+| Archive | SHA-256 |
+| --- | --- |
+| Wheel | `da22a37794668ac301f6fc01daed8bfdb563814652d187294ba6e3ee51d427ed` |
+| Source distribution | `cb989519ebe6de2a6186bdccc4c9bd52e6133388bb2b2a30c58e28fe3e91cd81` |
+
+All three trained 512 × 512 commands ran sequentially on the RTX 4060 Ti 8 GiB. Both text-to-image outputs matched their same-checkpoint direct CPU-unpack reference pixel for pixel. The monochrome edit matched the archived native edit pixel for pixel. Its component-level differences with the independent stock engine are documented in the capability matrix. [Supported features and numerical limits](SUPPORTED_FEATURES.md)
+
+| Control | Wall time | Enforced cap | Peak reserved |
+| --- | ---: | ---: | ---: |
+| Q4 red boat | 51.63 s | 2048 MiB | 1614 MiB |
+| Q4 monochrome boat edit | 137.97 s | 6144 MiB | 2112 MiB |
+| Q8 red teapot | 83.75 s | 2048 MiB | 1614 MiB |
+
+Each command recorded zero allocator retries and OOMs. These are single-run observations. Redistribution rights and publication remain maintainer decisions.
