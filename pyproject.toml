@@ -12,7 +12,7 @@ dependencies = [
     "torch==2.14.0", "triton==3.8.0", "gguf==0.17.1", "safetensors==0.8.0",
     "tokenizers==0.23.3", "pillow>=11", "numpy>=1.26",
 ]
-license-files = ["NOTICE", "SOURCE_PROVENANCE.md"]
+license-files = ["NOTICE"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.3,<10"]
