@@ -96,3 +96,41 @@ def test_q4_k_packed_cuda_reads_through_one_block_buffer(tmp_path):
     reader.read_into("weights", 13, destination)
     expected = torch.from_numpy(gguf.dequantize(packed, kind).reshape(-1))
     assert torch.equal(destination.cpu(), expected[13 : 13 + destination.numel()])
+
+
+@pytest.mark.trained
+@pytest.mark.skipif(
+    not os.getenv("H3_TEST_Q8_PACK"), reason="set H3_TEST_Q8_PACK to a local Q8 pack"
+)
+def test_installed_q8_text_to_image(tmp_path):
+    image = tmp_path / "teapot.png"
+    worker = subprocess.run(
+        [
+            str(Path(sys.executable).parent / "infeream-h3"),
+            "image",
+            "--denoiser",
+            "q8",
+            "--pack",
+            os.environ["H3_TEST_Q8_PACK"],
+            "--prompt",
+            "A red teapot on a wooden table.",
+            "--seed",
+            "2026",
+            "--output",
+            str(image),
+        ],
+        cwd=tmp_path,
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+    receipt = json.loads(worker.stdout)
+    assert receipt["denoiser"] == "q8"
+    assert receipt["denoiser_file"] == "minimax_h3_image_pruned-Q8_0.gguf"
+    assert receipt["allocator_limit"]["outcome"] == "completed"
+    assert receipt["allocator_limit"]["requested_mib"] == 2048
+    with Image.open(image) as result:
+        assert result.mode == "RGB" and result.size == (512, 512)
+        assert hashlib.sha256(result.tobytes()).hexdigest() == (
+            "accd5999a2549799c6057c49648c7bf5596aa4f493f2c415f847f441fb3fbd68"
+        )
