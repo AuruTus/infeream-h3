@@ -1,0 +1,105 @@
+"""Generate a 512×512 H3 Q4 image or edit one 512×512 RGB reference."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+from typing import Optional
+
+
+def render(
+    pack: Path,
+    prompt: str,
+    output: Path,
+    *,
+    seed: int = 2026,
+    reference_image: Optional[Path] = None,
+) -> dict:
+    """Run one qualified request and publish a PNG after allocator verification."""
+    if not prompt.strip():
+        raise ValueError("Supply a nonempty prompt")
+    if output.suffix.lower() != ".png":
+        raise ValueError("The output must be a PNG")
+    if reference_image is not None:
+        from PIL import Image
+
+        if output.resolve() == reference_image.resolve():
+            raise ValueError("Supply a separate output path for the edited image")
+        with Image.open(reference_image) as ref:
+            if ref.mode != "RGB" or ref.size != (512, 512):
+                raise ValueError("Supply a 512-square RGB reference")
+
+    from infeream.workflows.h3_image.capped_request import render_capped
+    from infeream.workflows.h3_image.session import Q4ImageSession
+
+    edit = reference_image is not None
+
+    def generate(
+        pack, prompt, output, reference_image, diagnostics, width, height, seed, device
+    ):
+        with Q4ImageSession(
+            pack,
+            device=device,
+            denoiser="q4",
+            unpack="cuda",
+            chunk_mib=8,
+            packed_cache_mib=0,
+            dit_dtype="fp32" if edit else "bf16",
+            block_row_chunk=256 if edit else 512,
+            attention_query_rows=0 if edit else 4096,
+            host_buffers=1,
+            dit_slots=1,
+            dit_partition="block" if edit else "attention-ffn",
+            qwen_placement="projection",
+            execution="dag",
+        ) as session:
+            return session.run_request(
+                prompt,
+                width,
+                height,
+                seed,
+                output,
+                reference_image=reference_image,
+                diagnostics=diagnostics,
+            )
+
+    return render_capped(
+        generate,
+        dict(
+            pack=pack,
+            prompt=prompt,
+            output=output,
+            reference_image=reference_image,
+            width=512,
+            height=512,
+            seed=seed,
+            diagnostics=None,
+        ),
+        6144 if edit else 2048,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pack", type=Path, required=True)
+    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument(
+        "--reference-image", type=Path, help="One 512×512 RGB image to edit"
+    )
+    options = parser.parse_args()
+    if "PYTORCH_CUDA_ALLOC_CONF" not in os.environ:
+        os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    try:
+        report = render(**vars(options))
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.exit(2, f"{parser.prog}: {exc}\n")
+    print(json.dumps(report, indent=2))
+    outcome = report["allocator_limit"]["outcome"]
+    if outcome != "completed":
+        parser.exit(3 if outcome == "cuda_oom" else 4)
+
+
+if __name__ == "__main__":
+    main()

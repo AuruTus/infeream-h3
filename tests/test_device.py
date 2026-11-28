@@ -1,0 +1,72 @@
+"""Optional device checks. Trained smoke uses an already installed wheel and local pack."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import torch
+from PIL import Image
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(os.getenv("H3_TEST_CUDA") != "1", reason="set H3_TEST_CUDA=1")
+def test_interpolated_curve_cuda():
+    from infeream.module.denoisers.image_pruned import interpolate_adaln_curve
+
+    table = torch.tensor([[0.0, 2.0], [2.0, 4.0]], device="cuda")
+    out = interpolate_adaln_curve(table, torch.tensor([0.5], device="cuda"))
+    torch.testing.assert_close(out.cpu(), torch.tensor([[1.0, 3.0]]))
+
+
+@pytest.mark.trained
+@pytest.mark.skipif(
+    not os.getenv("H3_TEST_PACK"), reason="set H3_TEST_PACK to a local trained pack"
+)
+def test_installed_generate_and_edit(tmp_path):
+    commands = [
+        (
+            "A small red boat on a quiet lake.",
+            31001,
+            [],
+            2048,
+            "5ebcb1c47342995ebc1cf97260caf1c8d11197e1fda0dae3c7d157265df0a7ac",
+        ),
+        (
+            "Make this a black-and-white photograph. Keep the boat, person, lake and trees in place.",
+            2026,
+            ["--reference-image", str(tmp_path / "0.png")],
+            6144,
+            "911468f4b134835cbbcebdef148abeef9d0997e3345b77c3f8e78ccaa29c932e",
+        ),
+    ]
+    for index, (prompt, seed, extra, cap, expected) in enumerate(commands):
+        image = tmp_path / f"{index}.png"
+        cli = Path(sys.executable).parent / "infeream-q4"
+        worker = subprocess.run(
+            [
+                str(cli),
+                "--pack",
+                os.environ["H3_TEST_PACK"],
+                "--prompt",
+                prompt,
+                "--seed",
+                str(seed),
+                "--output",
+                str(image),
+                *extra,
+            ],
+            cwd=tmp_path,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
+        receipt = json.loads(worker.stdout)
+        assert receipt["allocator_limit"]["outcome"] == "completed"
+        assert receipt["allocator_limit"]["requested_mib"] == cap
+        with Image.open(image) as result:
+            assert result.mode == "RGB" and result.size == (512, 512)
+            assert hashlib.sha256(result.tobytes()).hexdigest() == expected
