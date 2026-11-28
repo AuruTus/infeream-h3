@@ -11,3 +11,24 @@ Infeream H3 packages the MiniMax H3 family with H3 Image as its first model inte
 | Publication | The maintainer reviews the evidence and redistribution rights before configuring a remote or publishing an artifact. |
 
 For a change to the default decoder, review the effect on published pixels and approve new edit goldens separately. The numerical caveat on the held-out boat remains part of the preview's capability statement. [Supported features](SUPPORTED_FEATURES.md)
+
+## Installed family build, 28 November 2026
+
+The reviewed archives are from product commit `cc402c9b5f7984ff4e6986af170b123d980d5b8c`, extracted from research source `f34d5e9e4aa26f080aa6ec8b259410adade09745`. This report was added after qualification to identify the exact tested artifacts.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `infeream_h3-0.1.0-py3-none-any.whl` | `e9b295a45b9c77fd334b22a48ba0c670903effd38ae1ca318bd06310ccb77e2f` |
+| `infeream_h3-0.1.0.tar.gz` | `c08805c8fd659a07eb318652940ce3855c0cad0e5cbe6f80bb820b53f471311d` |
+
+The wheel was built from the sdist and installed in a fresh environment outside both checkouts. The installation reused the pre-provisioned dependency stack offline. Python imported all 64 modules from the installed product and neither checkout appeared on its import path. Resolving the full dependency stack from a public package index was outside this check. The CPU suite passed 17 tests with four opt-in skips. Both separately selected synthetic CUDA tests passed. Both entry points returned help from the installed wheel.
+
+The three trained commands ran sequentially on one RTX 4060 Ti 8 GiB. Each published a 512 × 512 PNG whose decoded RGB bytes matched the reference for its own task and denoiser. These are individual command-wall observations on different requests.
+
+| Installed CLI control | Wall seconds | Enforced cap | Peak reserved |
+| --- | ---: | ---: | ---: |
+| Q4 text to image, red boat | 49.27 | 2048 MiB | 1614 MiB |
+| Q4 edit of that boat, monochrome | 132.42 | 6144 MiB | 2112 MiB |
+| Q8 text to image, red teapot | 82.30 | 2048 MiB | 1614 MiB |
+
+Every control recorded zero allocator retries and OOMs. Installed refusal probes for Q8 editing, repeated reference input and an unknown denoiser each preserved the existing destination. H3-specific licensing and project redistribution rights remain open for maintainer review. [Source provenance](SOURCE_PROVENANCE.md)
