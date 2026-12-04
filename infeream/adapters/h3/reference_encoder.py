@@ -1,7 +1,5 @@
 """Bind the spatial part of the native H3 causal encoder for a single image."""
 
-import json
-from dataclasses import fields
 from pathlib import Path
 from typing import Union
 
@@ -10,6 +8,7 @@ from safetensors import safe_open
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from infeream.adapters.h3.configuration import read_image_codec_config
 from infeream.module.codecs.visual import CausalConv, ImageCodecConfig, VisualEncoder
 
 
@@ -20,8 +19,8 @@ class _SingleFrameConv(nn.Conv2d):
         super().__init__(
             original.in_channels,
             original.out_channels,
-            original.kernel_size[1:],
-            original.stride[1:],
+            (original.kernel_size[1], original.kernel_size[2]),
+            (original.stride[1], original.stride[2]),
         )
         self.spatial_pad = original.pad_spatial[:4]
         self.mode = original.mode
@@ -52,14 +51,7 @@ class ReferenceEncoder(nn.Module):
 def load_reference_encoder(
     image_directory: Path, device: Union[str, torch.device]
 ) -> ReferenceEncoder:
-    settings = json.loads((image_directory / "vae_diffusers/config.json").read_bytes())
-    cfg = ImageCodecConfig(
-        **{
-            f.name: settings[f.name]
-            for f in fields(ImageCodecConfig)
-            if f.name in settings
-        }
-    )
+    cfg = read_image_codec_config(image_directory)
     with torch.device("meta"):
         model = ReferenceEncoder(cfg).to(dtype=torch.float32)
     model.to_empty(device=device)

@@ -106,7 +106,7 @@ class NativeAllocatorLimit:
             )
         free = None
         if auto:
-            from infeream.planning.q4_auto import budget_mib
+            from infeream.planning.cost import budget_mib
 
             if config != "expandable_segments:True" or not uuid:
                 raise ValueError(

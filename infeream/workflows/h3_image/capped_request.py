@@ -1,5 +1,6 @@
 """Render one explicit CLI request under a process-local native CUDA allocator limit."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -8,33 +9,117 @@ import torch
 from infeream.adapters.h3.request_phases import EDIT_PHASE_ORDERS, TEXT_PHASES
 from infeream.planning.q4_calibration import local_pack_identity, runtime_digest
 from infeream.runtime.cuda_allocator import NativeAllocatorLimit
+from infeream.workflows.h3_image.artifacts import (
+    PUBLICATION_NOTE,
+    _open_edit_reference,
+    _validate_edit_output,
+)
 from infeream.workflows.h3_image.session import _stage_request_files, _validate_request
 
 
-def render_capped(render, arguments: dict, cap_mib: int) -> dict:
-    _validate_request(arguments["prompt"], arguments["width"], arguments["height"])
-    reference = arguments.get("reference_image")
-    if (
-        reference is not None
-        and Path(arguments["output"]).resolve() == Path(reference).resolve()
-    ):
-        raise ValueError("Supply a separate output path for the edited image")
-    pack = Path(arguments["pack"]).resolve()
-    identity = {
-        "pack_path": str(pack),
-        "pack_stat_sha256": local_pack_identity(pack, arguments.get("denoiser", "q4")),
-        "runtime_sha256": runtime_digest(),
+def _unobserved_edit(arguments: dict, cap_mib: int) -> dict:
+    """Keep the requested identity when a worker has no completed request measurements."""
+    return {
+        "width": arguments["width"],
+        "height": arguments["height"],
+        "seed": arguments.get("seed"),
+        "prompt": arguments["prompt"],
+        "allocator_cap_requested_mib": cap_mib,
+        "fc1_precision_requested": arguments.get("fc1_precision", "fp32_highest"),
+        "fc1_precision": None,
+        "fc1_dispatch": None,
+        "reference_rgb_sha256": None,
+        "target_rgb_sha256": None,
+        "request_peak_allocated_bytes": None,
+        "request_peak_reserved_bytes": None,
     }
-    edit_budget = None
+
+
+def render_capped(render, arguments: dict, cap_mib: int) -> dict:
+    _validate_request(
+        arguments["prompt"],
+        arguments["width"],
+        arguments["height"],
+        arguments["output"],
+    )
+    reference = arguments.get("reference_image")
     if reference is not None:
+        _validate_edit_output(Path(reference), Path(arguments["output"]))
+        # Header only. The session validates the reopened image it actually decodes.
+        with _open_edit_reference(reference):
+            pass
+    identity = _render_identity(arguments)
+    if reference is not None:
+        from infeream.workflows.h3_image.edit_conditioning import verify_edit_processor
+
+        # The session checks this small pinned file again when consuming the edit.
+        verify_edit_processor(
+            Path(identity["pack_path"]) / "image/processor/preprocessor_config.json"
+        )
         limit, free = NativeAllocatorLimit.install_auto(cap_mib)
         edit_budget = {
             "user_ceiling_mib": cap_mib,
             "free_device_bytes_before_install": free,
             "enforced_mib": limit.requested_mib,
         }
+        policy = arguments.get("fc1_precision", "fp32_highest")
+        if (
+            arguments["width"] != 512 or policy == "tf32_first_five"
+        ) and limit.requested_mib != cap_mib:
+            return {
+                "completion_status": "refused",
+                "error": "Available CUDA memory cannot admit the measured edit cap",
+                **_unobserved_edit(arguments, cap_mib),
+                "edit_budget": edit_budget,
+                "render_identity": identity,
+                "allocator_limit": None,
+            }
+        return _render_with_limit(
+            render,
+            arguments,
+            limit,
+            identity=identity,
+            auto=True,
+            edit_budget=edit_budget,
+        )
     else:
         limit = NativeAllocatorLimit.install(cap_mib)
+    return _render_with_limit(render, arguments, limit, identity=identity)
+
+
+def _render_identity(arguments):
+    pack = Path(arguments["pack"]).resolve()
+    identity = {
+        "pack_path": str(pack),
+        "pack_stat_sha256": local_pack_identity(pack, arguments.get("denoiser", "q4")),
+        "runtime_sha256": runtime_digest(),
+    }
+    if arguments.get("edit_decoder") == "quintic-v1":
+        from infeream_h3 import edit_decoder
+
+        identity["edit_decoder_sha256"] = hashlib.sha256(
+            Path(edit_decoder.__file__).read_bytes()
+        ).hexdigest()
+    return identity
+
+
+def capped_render_status(report: dict) -> int:
+    if report.get("completion_status") == "refused":
+        return 1
+    if "worker_exit_status" in report:
+        return report["worker_exit_status"]
+    if "publication_error" in report:
+        return 4
+    return {"completed": 0, "cuda_oom": 3}.get(report["allocator_limit"]["outcome"], 4)
+
+
+def _render_with_limit(
+    render, arguments, limit, *, auto=False, edit_budget=None, identity=None
+):
+    # Planner workers arrive with an installed cap and compute their own identity.
+    if identity is None:
+        identity = _render_identity(arguments)
+    pack = Path(identity["pack_path"])
     with _stage_request_files(arguments["output"], arguments["diagnostics"]) as (
         image,
         diagnostics,
@@ -60,7 +145,17 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
             # before PyTorch has populated any reservation counter buckets.
             return {
                 "error": str(error),
-                **({"edit_budget": edit_budget} if edit_budget is not None else {}),
+                **(
+                    {
+                        "completion_status": "failed",
+                        "edit_budget": edit_budget,
+                        **_unobserved_edit(arguments, edit_budget["user_ceiling_mib"]),
+                        **getattr(error, "h3_edit_observations", {}),
+                        "render_identity": identity,
+                    }
+                    if edit_budget is not None
+                    else {}
+                ),
                 **({"phase": error.h3_phase} if hasattr(error, "h3_phase") else {}),
                 "requested_options": {
                     k: (
@@ -74,7 +169,7 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
                 "allocator_limit": limit.assess(
                     None,
                     raised_oom=isinstance(error, torch.OutOfMemoryError),
-                    allow_unmapped_oom=edit_budget is not None,
+                    **({"allow_unmapped_oom": True} if auto else {}),
                 ),
             }
         orders = (
@@ -91,10 +186,36 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
         report["render_identity"] = identity
         if edit_budget is not None:
             report["edit_budget"] = edit_budget
+            report["completion_status"] = report["allocator_limit"]["outcome"]
         if report["allocator_limit"]["outcome"] == "completed":
-            if diagnostics is not None:
-                (diagnostics / "run.json").write_text(
-                    json.dumps(report, indent=2) + "\n"
-                )
-            publish()
+            try:
+                if diagnostics is not None:
+                    (diagnostics / "run.json").write_text(
+                        json.dumps(report, indent=2) + "\n"
+                    )
+                try:
+                    current_identity = _render_identity(arguments)
+                except OSError as error:
+                    if edit_budget is not None:
+                        report["completion_status"] = "publication_failed"
+                    report["publication_error"] = (
+                        f"Cannot verify render identity: {error}"
+                    )
+                    return report
+                if current_identity != identity:
+                    if edit_budget is not None:
+                        report["completion_status"] = "publication_failed"
+                    report["publication_error"] = (
+                        "Checkpoint pack or runtime changed during rendering"
+                    )
+                    return report
+                publish()
+            except OSError as exc:
+                if edit_budget is not None:
+                    report["completion_status"] = "publication_failed"
+                    report["publication_error"] = str(exc)
+                    exc.__dict__["h3_edit_receipt"] = report
+                    if PUBLICATION_NOTE not in getattr(exc, "__notes__", ()):
+                        exc.add_note(PUBLICATION_NOTE)
+                raise
         return report

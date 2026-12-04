@@ -1,9 +1,15 @@
-"""Local denoiser assets for MiniMax H3 Image."""
+"""Released pruned H3 image denoisers in a local GGUF pack."""
+
+DENOISER_FILES = {
+    "q4": "minimax_h3_image_pruned-Q4_K_M.gguf",
+    "q8": "minimax_h3_image_pruned-Q8_0.gguf",
+}
 
 
 def denoiser_filename(denoiser: str) -> str:
-    if denoiser == "q4":
-        return "minimax_h3_image_pruned-Q4_K_M.gguf"
-    if denoiser == "q8":
-        return "minimax_h3_image_pruned-Q8_0.gguf"
-    raise ValueError("Choose an H3 Image denoiser: q4 or q8")
+    try:
+        return DENOISER_FILES[denoiser]
+    except KeyError as error:
+        raise ValueError(
+            f"Unknown H3 denoiser {denoiser!r}; choose q4 or q8"
+        ) from error

@@ -20,7 +20,11 @@ from infeream.workflows.h3_image.text import Q4TextEncoder, QwenVisualInputs
 
 def verify_edit_processor(path: Path) -> str:
     """Bind the native processor to the H3 Image release's trained configuration."""
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    # The pinned file is 390 bytes. Include one extra byte to reject a valid
+    # prefix with appended data without reading an arbitrarily large wrong asset.
+    with path.open("rb") as stream:
+        data = stream.read(391)
+    digest = hashlib.sha256(data).hexdigest()
     if digest != "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516":
         raise ValueError(
             f"Reference processor {path} differs from the pinned H3 Image configuration"
@@ -80,9 +84,10 @@ def prepare_edit_presentation(
         "Picture 1: " + start + pad + end + instruction, add_special_tokens=False
     ).ids
     markers = [tokenizer.token_to_id(marker) for marker in (start, pad, end)]
-    if None in markers or lookup.count(markers[1]) != 1:
+    pad_id = markers[1]
+    if pad_id is None or None in markers or lookup.count(pad_id) != 1:
         raise ValueError("Tokenizer does not encode a unique image marker")
-    at = lookup.index(markers[1])
+    at = lookup.index(pad_id)
     if (
         lookup[at - 1 : at + 2] != markers
         or min(width, height, merge) <= 0

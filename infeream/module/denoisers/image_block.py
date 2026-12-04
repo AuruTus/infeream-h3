@@ -1,6 +1,6 @@
 """Local PyTorch implementation of the H3-Image DiT block with Diffusers weight names."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Optional
 
@@ -125,9 +125,15 @@ class SwiGLU(nn.Module):
     def __init__(self, config: BlockConfig):
         super().__init__()
         self.proj = nn.Linear(config.hidden_size, 2 * config.ffn_dim, bias=False)
+        self.fc1_dispatch: Optional[Callable[[nn.Linear, Tensor], Tensor]] = None
 
     def forward(self, hidden: Tensor) -> Tensor:
-        value, gate = self.proj(hidden).chunk(2, dim=-1)
+        projection = (
+            self.proj(hidden)
+            if self.fc1_dispatch is None
+            else self.fc1_dispatch(self.proj, hidden)
+        )
+        value, gate = projection.chunk(2, dim=-1)
         return value * F.silu(gate)
 
 

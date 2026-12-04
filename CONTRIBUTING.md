@@ -3,7 +3,7 @@
 Use Python 3.12 and an isolated environment. Install the package and run the synthetic CPU suite from the repository root.
 
 ```bash
-python -m pip install '.[test]'
+python -m pip install '.[test,dev]'
 CUDA_VISIBLE_DEVICES='' python -m pytest -q
 ```
 
@@ -13,6 +13,6 @@ Keep changes focused on one public behavior. Add a regression test when correcti
 
 For a bug report, give the package revision, Python and PyTorch versions, GPU and driver, task, exit status and a redacted error or JSON report. Remove local paths, private prompts and input images before sharing. For a suspected security issue, contact the maintainer privately before publishing sensitive details or reproduction data.
 
-Optional CUDA checks are opt-in. Use `H3_TEST_CUDA=1 python -m pytest -q -m cuda` for synthetic GPU tests. For trained smoke requests, install the wheel in a fresh environment, copy the tests to a directory outside the checkout, and run `H3_TEST_PACK="$PACK" python -m pytest -q -m trained` there. Run these two test groups one at a time.
+Optional CUDA checks are opt-in. Use `H3_TEST_CUDA=1 python -m pytest -q -m cuda` for synthetic GPU tests. For trained smoke requests, install the wheel in a fresh environment, copy the product tests (excluding checkout-only test_upstream_snapshot.py) to a directory outside the checkout, and run `H3_TEST_PACK="$PACK" python -m pytest -q -m trained` there. Run these two test groups one at a time.
 
 Set `H3_TEST_Q8_PACK` as well as `H3_TEST_PACK` when running all trained tests. Both variables may point to one pack containing both image denoisers. The Q8 text-generation test uses the fixed teapot prompt and compares decoded pixels against its own Q8 reference.

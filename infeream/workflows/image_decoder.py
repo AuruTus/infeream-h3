@@ -1,14 +1,13 @@
 """Read the native H3 Image VAE decoder during the final phase of a request."""
 
-from dataclasses import fields
-import json
 from pathlib import Path
 from typing import Union
 
 from safetensors import safe_open
 import torch
 
-from infeream.module.codecs.visual import ImageCodec, ImageCodecConfig
+from infeream.adapters.h3.configuration import read_image_codec_config
+from infeream.module.codecs.visual import ImageCodec
 
 
 @torch.no_grad()
@@ -19,14 +18,7 @@ def load_image_decoder(
     preallocate_tiles: bool = False,
 ) -> ImageCodec:
     """Use the Diffusers geometry and copy only decode weights from the native VAE."""
-    settings = json.loads((image_directory / "vae_diffusers/config.json").read_text())
-    config = ImageCodecConfig(
-        **{
-            f.name: settings[f.name]
-            for f in fields(ImageCodecConfig)
-            if f.name in settings
-        }
-    )
+    config = read_image_codec_config(image_directory)
     with torch.device(device):
         codec = ImageCodec(config, decode_only=True)
     codec.preallocate_decode_tiles = preallocate_tiles

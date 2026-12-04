@@ -1,3 +1,6 @@
 include CONTRIBUTING.md AGENTS.md
 recursive-include docs *.md *.svg *.sha256
 recursive-include tests *.py
+include UPSTREAM.lock
+recursive-include patches *.patch
+recursive-include scripts *.py

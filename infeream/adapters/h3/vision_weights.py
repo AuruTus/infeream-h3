@@ -35,7 +35,7 @@ class _TrainedVisionNorm(nn.LayerNorm):
 
 class _TrainedVisionAttention(VisionAttention):
     def attend(self, q: Tensor, k: Tensor, v: Tensor) -> Tensor:
-        from infeream.adapters.h3.vision_cuda import reverse_tile_attention
+        from infeream.ops.vision import reverse_tile_attention
 
         return reverse_tile_attention(q, k, v)
 
@@ -126,7 +126,7 @@ def stream_vision(
         proj = tower.patch_embed.proj
         assert proj.bias is not None
         if native_precision:
-            from infeream.adapters.h3.vision_cuda import patch_projection
+            from infeream.ops.vision import patch_projection
 
             hidden = patch_projection(
                 patches, proj.weight.flatten(1), proj.bias

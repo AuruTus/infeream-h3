@@ -1,14 +1,15 @@
 """Prepare H3 DiT weight slots and their execution schedule for repeated solver steps."""
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Optional
 
 import torch
 from torch import Tensor
 
+from infeream.adapters.h3.image_weights import load_packed_layer_into
 from infeream.graph import GraphNode, ModelDAG, TensorDependency
 from infeream.module.denoisers.image import ImageConfig
-from infeream.adapters.h3.image_weights import load_packed_layer_into
+from infeream.module.denoisers.image_block import SwiGLU
 from infeream.module.denoisers.image_pruned import (
     empty_pruned_image_block,
     run_pruned_block_chunked,
@@ -19,6 +20,7 @@ from infeream.workflows.h3_image.subblocks import Q4SubblockRunner
 
 if TYPE_CHECKING:
     from infeream.quant.gguf.weights import GGUFWeights
+    from infeream.workflows.h3_image.fc1_precision import FC1Dispatch
 
 
 def plan_dit_chain(count: int, slots: int = 1) -> ExecutionDAG:
@@ -51,6 +53,7 @@ def prepare_dit_stages(
     dit_partition: str,
     block_row_chunk: int,
     attention_query_rows: int,
+    fc1_dispatch: Optional["FC1Dispatch"] = None,
 ) -> Callable[[Tensor, Tensor], Tensor]:
     """Return a (patches, step embedding) callable for the active reader scope.
 
@@ -89,6 +92,12 @@ def prepare_dit_stages(
         )
         for _ in range(dit_slots)
     ]
+    if fc1_dispatch is not None:
+        # Both modules belong to this request's one reusable dense weight slot.
+        swiglu = blocks[0].ff.net[0]
+        assert isinstance(swiglu, SwiGLU)
+        swiglu.fc1_dispatch = fc1_dispatch.project
+        blocks[0].ff.net[2].register_forward_hook(fc1_dispatch.observe_fc2)
     overlap = (
         TwoSlotBlockRunner(program, device)
         if dit_slots == 2 and program is not None
@@ -103,7 +112,7 @@ def prepare_dit_stages(
         def compute(hidden: Tensor, slot: int = 0) -> Tensor:
             block = blocks[slot]
             if block_row_chunk:
-                return run_pruned_block_chunked(
+                result = run_pruned_block_chunked(
                     block,
                     hidden,
                     embedding,
@@ -112,7 +121,11 @@ def prepare_dit_stages(
                     sin,
                     block_row_chunk,
                 )
-            return block(hidden, embedding, tags, cos, sin)
+            else:
+                result = block(hidden, embedding, tags, cos, sin)
+            if fc1_dispatch is not None:
+                fc1_dispatch.finish_block()
+            return result
 
         if program is None:
             x = project(patches)

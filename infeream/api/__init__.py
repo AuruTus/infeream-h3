@@ -1,0 +1,52 @@
+"""Public API for validating, planning and executing H3 requests."""
+
+from infeream.application.config import load_config
+from infeream.application.contracts import (
+    AdmissionRejected,
+    ArtifactPublicationFailure,
+    AssetError,
+    ExecutionError,
+    ExecutionFailure,
+    ExecutionPlan,
+    ExecutionPolicy,
+    InvalidRequest,
+    NumericalValidationFailure,
+    PhaseMeasurement,
+    PlanAssessment,
+    RequestError,
+    RequestSpec,
+    ResourceBudget,
+    ResourceExhausted,
+    ResourceExhaustedError,
+    RunEvidence,
+    RunMeasurements,
+    RunResult,
+    UnsupportedConfiguration,
+)
+from infeream.application.service import execute, plan
+
+__all__ = [
+    "AdmissionRejected",
+    "ArtifactPublicationFailure",
+    "AssetError",
+    "ExecutionError",
+    "ExecutionFailure",
+    "ExecutionPlan",
+    "ExecutionPolicy",
+    "InvalidRequest",
+    "NumericalValidationFailure",
+    "PhaseMeasurement",
+    "PlanAssessment",
+    "RequestError",
+    "RequestSpec",
+    "ResourceBudget",
+    "ResourceExhausted",
+    "ResourceExhaustedError",
+    "RunEvidence",
+    "RunMeasurements",
+    "RunResult",
+    "UnsupportedConfiguration",
+    "execute",
+    "load_config",
+    "plan",
+]

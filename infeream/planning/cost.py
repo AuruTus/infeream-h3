@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import IntEnum
 from math import isfinite
+from typing import Optional
 
 
 class ByteUnit(IntEnum):
@@ -13,6 +14,27 @@ class ByteUnit(IntEnum):
     KiB = 1 << 10
     MiB = 1 << 20
     GiB = 1 << 30
+
+
+def budget_mib(
+    free_bytes: int, total_bytes: int, user_cap_mib: Optional[int] = None
+) -> int:
+    """Leave 10% of total VRAM or 512 MiB outside the native allocator."""
+    if (
+        type(total_bytes) is not int
+        or total_bytes <= 0
+        or type(free_bytes) is not int
+        or free_bytes < 0
+        or free_bytes > total_bytes
+    ):
+        raise ValueError("Invalid free/total device bytes")
+    if user_cap_mib is not None and (type(user_cap_mib) is not int or user_cap_mib < 1):
+        raise ValueError("GPU limit must be a positive integer in MiB")
+    reserve = max(512 * ByteUnit.MiB, (total_bytes + 9) // 10)
+    cap = (free_bytes - reserve) // ByteUnit.MiB
+    if cap <= 0:
+        raise ValueError("No usable VRAM remains after device headroom")
+    return min(cap, user_cap_mib) if user_cap_mib is not None else cap
 
 
 def _bytes(value: int, name: str):

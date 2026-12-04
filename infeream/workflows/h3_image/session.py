@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import resource
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 
 from infeream.adapters.h3.assets import denoiser_filename
+from infeream.adapters.h3.configuration import read_config_object
 from infeream.adapters.h3.request_phases import EDIT_PHASE_ORDERS, TEXT_PHASES
 from infeream.module.denoisers.image_pruned import (
     validate_attention_query_rows,
@@ -29,12 +31,19 @@ from infeream.workflows.generate_image import (
     decode_raw_image_latents,
     decoder_output_to_rgb,
 )
-from infeream.workflows.h3_image import (
-    DEFAULT_EXECUTION,
-    _validate_edit_decoder,
-    _validate_request,
+from infeream.workflows.h3_image import DEFAULT_EXECUTION, _validate_request
+from infeream.workflows.h3_image.artifacts import (
+    _open_edit_reference,
+    _stage_request_files,
+    _validate_edit_output,
+    save_verified_png,
 )
-from infeream.workflows.h3_image.artifacts import _stage_request_files, decoded_rgb
+from infeream.workflows.h3_image.artifacts import decoded_rgb as decoded_rgb  # noqa: PLC0414
+from infeream.workflows.h3_image.edit_policy import (
+    FC1Precision,
+    require_isolated_fc1_worker,
+    validate_edit_policy,
+)
 from infeream.workflows.h3_image.phase_graph import _RequestPhase as _RequestPhase  # noqa: PLC0414
 from infeream.workflows.h3_image.phase_graph import _run_phase_dag, run_edit_phase_dag
 from infeream.workflows.h3_image.sampler import (
@@ -151,7 +160,7 @@ class Q4ImageSession:
         text_path = pack / "text/qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
         dit_path = pack / "dit" / dit_asset
         config = QwenConfig.from_dict(
-            json.loads((image_dir / "text_encoder/config.json").read_text())
+            read_config_object(image_dir / "text_encoder/config.json", "text_config")
         )
 
         def weights(path: Path) -> GGUFWeights:
@@ -211,40 +220,102 @@ class Q4ImageSession:
         *,
         diagnostics: Optional[Path] = None,
         reference_image: Optional[Path] = None,
+        fc1_precision: FC1Precision = "fp32_highest",
         edit_decoder: Optional[str] = None,
     ) -> dict:
         started = perf_counter()
         with self._lock:
             if self._pack is None:
                 raise RuntimeError("Image session is closed")
-            _validate_request(prompt, width, height)
-            _validate_edit_decoder(edit_decoder, reference_image)
+            _validate_request(prompt, width, height, output)
+            if edit_decoder is not None and (
+                reference_image is None
+                or edit_decoder not in ("legacy-v1", "quintic-v1")
+            ):
+                raise ValueError(
+                    "An edit decoder requires a reference image and a known assembly"
+                )
+            if edit_decoder == "quintic-v1" and (
+                (width, height) != (512, 512)
+                or self._dtype != torch.float32
+                or fc1_precision != "fp32_highest"
+            ):
+                raise ValueError("quintic-v1 requires a 512-square exact FP32 edit")
+            if reference_image is None and fc1_precision != "fp32_highest":
+                raise ValueError("FC1 precision opt-in requires a Q4 reference edit")
             if reference_image is not None:
                 if (
                     self._denoiser != "q4"
-                    or (width, height) != (512, 512)
                     or self._execution != "dag"
                     or self._pack.encoder.placement != "projection"
                     or self._cache_limit
                     or self._unpack != "cuda"
                 ):
                     raise ValueError(
-                        "Single-reference editing requires a 512-square Q4 CUDA DAG with projection-streamed Qwen and prompt caching disabled"
+                        "Single-reference editing requires a Q4 CUDA DAG with projection-streamed Qwen and prompt caching disabled"
                     )
-                if (
-                    output.resolve() == reference_image.resolve()
-                    or output.suffix.lower() != ".png"
-                ):
-                    raise ValueError(
-                        "Supply a separate PNG output for the edited image"
-                    )
+                _validate_edit_output(reference_image, output)
+                fraction = torch.cuda.get_per_process_memory_fraction(self._device)
                 if (
                     torch.cuda.get_allocator_backend() != "native"
-                    or torch.cuda.get_per_process_memory_fraction(self._device) >= 1
+                    or not 0 < fraction < 1
                 ):
                     raise ValueError(
                         "Reference editing requires an explicitly enforced native memory limit"
                     )
+                if fc1_precision == "tf32_first_five":
+                    require_isolated_fc1_worker()
+                    if (
+                        not torch.cuda.is_tf32_supported()
+                        or os.getenv("NVIDIA_TF32_OVERRIDE") == "0"
+                    ):
+                        raise ValueError(
+                            "TF32 is unavailable or disabled on this device"
+                        )
+                if self._dtype == torch.float32 and (
+                    torch.is_autocast_enabled("cuda")
+                    or torch.get_float32_matmul_precision() != "highest"
+                    or os.getenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") == "1"
+                ):
+                    raise ValueError(
+                        "Q4 FP32 editing requires highest matmul precision outside FC1"
+                    )
+                if (width, height) != (512, 512) or fc1_precision != "fp32_highest":
+                    cap_bytes = (
+                        fraction
+                        * torch.cuda.get_device_properties(self._device).total_memory
+                    )
+                    cap_mib = round(cap_bytes / (1 << 20))
+                    if abs(cap_bytes - (cap_mib << 20)) >= 1:
+                        raise ValueError(
+                            "Expected the measured whole-MiB native allocator cap"
+                        )
+                    validate_edit_policy(
+                        width,
+                        height,
+                        fc1_precision=fc1_precision,
+                        cap_mib=cap_mib,
+                        dit_dtype=self._dit_dtype,
+                        dit_slots=self._dit_slots,
+                        dit_partition=self._dit_partition,
+                        block_row_chunk=self._block_row_chunk,
+                        attention_query_rows=self._attention_query_rows,
+                        host_buffers=self._host_buffers,
+                        chunk_mib=self._chunk_mib,
+                        packed_cache_mib=self._packed_cache_mib,
+                    )
+                    settings = torch.cuda.memory._snapshot(self._device)[
+                        "allocator_settings"
+                    ]
+                    if (
+                        settings.get("PYTORCH_CUDA_ALLOC_CONF")
+                        != "expandable_segments:True"
+                        or settings.get("expandable_segments") is not True
+                    ):
+                        raise ValueError(
+                            "This edit profile requires active native expandable segments"
+                        )
+            edit_details: dict = {}
             try:
                 with _stage_request_files(output, diagnostics) as (
                     image,
@@ -261,10 +332,23 @@ class Q4ImageSession:
                         bundle,
                         started,
                         publish,
+                        edit_details=edit_details,
                         reference_image=reference_image,
                         edit_decoder=edit_decoder,
+                        fc1_precision=fc1_precision,
                     )
             except BaseException as failure:
+                if reference_image is not None:
+                    # The output remains staged until publication succeeds.
+                    failure.__dict__["h3_edit_observations"] = {
+                        k: edit_details[k]
+                        for k in (
+                            "reference_rgb_sha256",
+                            "fc1_precision",
+                            "fc1_dispatch",
+                        )
+                        if k in edit_details
+                    }
                 # A phase may have queued kernels before its normal synchronization.
                 if self._device.type == "cuda":
                     try:
@@ -289,7 +373,9 @@ class Q4ImageSession:
         diagnostics: Optional[Path],
         started: float,
         publish: Callable[[], None],
+        edit_details: dict,
         reference_image: Optional[Path] = None,
+        fc1_precision: FC1Precision = "fp32_highest",
         edit_decoder: Optional[str] = None,
     ) -> dict:
         cuda = self._device
@@ -339,6 +425,11 @@ class Q4ImageSession:
             try:
                 result = run()
                 torch.cuda.synchronize(cuda)
+            except EOFError as cause:
+                # Short streamed reads are execution failures at the request boundary.
+                failure = RuntimeError(str(cause))
+                failure.__dict__["h3_phase"] = name
+                raise failure from cause
             except RuntimeError as error:
                 error.__dict__["h3_phase"] = name
                 raise
@@ -429,9 +520,8 @@ class Q4ImageSession:
                 step_seconds.append(now - step_start)
                 step_start = now
 
-            latents = measure(
-                "sample",
-                lambda: sample_q4_image_latents(
+            def sample_target() -> torch.Tensor:
+                target = sample_q4_image_latents(
                     resources.denoiser,
                     features,
                     initial.to(cuda),
@@ -441,16 +531,25 @@ class Q4ImageSession:
                     block_row_chunk=self._block_row_chunk,
                     attention_query_rows=self._attention_query_rows,
                     cache_stats=cache,
-                    **(
-                        {"reference": ImageReference(reference_latent, visual)}
+                    reference=(
+                        ImageReference(reference_latent, visual)
                         if reference_latent is not None and visual is not None
-                        else {}
+                        else None
                     ),
+                    fc1_precision=fc1_precision,
+                    dispatch_stats=edit_details
+                    if reference_image is not None
+                    else None,
+                    fc1_diagnostics=diagnostics is not None,
                     execution=self._execution,
                     dit_slots=self._dit_slots,
                     dit_partition=self._dit_partition,
-                ),
-            )
+                )
+                if not torch.isfinite(target).all().item():
+                    raise RuntimeError("H3 sampler produced a nonfinite target latent")
+                return target
+
+            latents = measure("sample", sample_target)
             if diagnostics is not None:
                 samples["latents"] = latents.cpu()
             return latents
@@ -459,18 +558,20 @@ class Q4ImageSession:
             def load_and_decode() -> torch.Tensor:
                 codec = load_image_decoder(image_dir, cuda, preallocate_tiles=True)
                 if edit_decoder == "quintic-v1":
-                    from infeream.workflows.h3_image.edit_decoder import (
-                        decode_edit_quintic_v1,
-                    )
+                    from infeream_h3.edit_decoder import decode_edit_quintic_v1
 
                     return decode_edit_quintic_v1(codec, latents)
                 raw = decode_raw_image_latents(codec, latents)
                 del codec
+                # RGB clipping would turn +/-infinity into valid endpoint colors.
+                # Reduce to scalars before conversion to avoid a full-frame mask.
+                low, high = torch.aminmax(raw)
+                if not (torch.isfinite(low) & torch.isfinite(high)).item():
+                    raise RuntimeError("H3 request produced nonfinite decoder output")
                 return decoder_output_to_rgb(raw)
 
             return measure("decode", load_and_decode)
 
-        edit_details: dict[str, object] = {}
         if reference_image is not None:
             from infeream.adapters.h3.reference_pixels import resize_reference_pixels
             from infeream.module.encoders.vision import VisionConfig
@@ -486,13 +587,11 @@ class Q4ImageSession:
                 image_dir / "processor/preprocessor_config.json"
             )
             vision = VisionConfig.from_dict(
-                json.loads((image_dir / "text_encoder/config.json").read_text())
+                read_config_object(
+                    image_dir / "text_encoder/config.json", "vision_config"
+                )
             )
-            with Image.open(reference_image) as source:
-                if source.size != (512, 512) or source.mode != "RGB":
-                    raise ValueError(
-                        "The first editing configuration requires a 512-square RGB reference"
-                    )
+            with _open_edit_reference(reference_image) as source:
                 source_rgb = np.array(source, dtype=np.uint8)
             source_digest = hashlib.sha256(source_rgb.tobytes()).hexdigest()
             source_tensor = (
@@ -502,11 +601,11 @@ class Q4ImageSession:
                 .float()
                 .div_(255)
             )
-            edit_details = {
-                "edit_decoder": edit_decoder or "legacy-v1",
-                "processor_sha256": processor_digest,
-                "reference_rgb_sha256": source_digest,
-            }
+            edit_details.update(
+                processor_sha256=processor_digest,
+                reference_rgb_sha256=source_digest,
+                edit_decoder=edit_decoder or "legacy-v1",
+            )
 
             def condition(rgb):
                 nonlocal ids
@@ -559,18 +658,15 @@ class Q4ImageSession:
             )
         setup = self.setup_seconds if self._first_request else 0.0
         total = perf_counter() - start + setup
-        if (
-            not torch.isfinite(pixels).all().item()
-            or not torch.isfinite(latents).all().item()
-        ):
+        if not torch.isfinite(pixels).all().item():
             raise ValueError("H3 request produced nonfinite values")
         raw = (pixels[0].permute(1, 2, 0).float() * 255).round().byte().cpu().numpy()
-        Image.fromarray(raw).save(output)
-        if reference_image is not None:
-            digest = decoded_rgb(output, (width, height))
-            if digest != hashlib.sha256(raw.tobytes()).hexdigest():
-                raise ValueError("Staged PNG failed decoded pixel verification")
+        if output.suffix.lower() in (".png", ".apng"):
+            digest = save_verified_png(raw, output, (width, height))
             edit_details["target_rgb_sha256"] = digest
+        else:
+            with Image.fromarray(raw) as image:
+                image.save(output)
         if diagnostics is not None:
             samples["pixels"] = pixels.cpu()
             save_file(samples, diagnostics / "request.safetensors")
@@ -588,6 +684,7 @@ class Q4ImageSession:
             )
         report = dict(
             **edit_details,
+            fc1_precision_requested=fc1_precision,
             task="reference_edit" if reference_image is not None else "text_to_image",
             denoiser_file=denoiser_filename(self._denoiser),
             sampler_sigmas=list(PDD_SIGMAS),
@@ -596,6 +693,8 @@ class Q4ImageSession:
             width=width,
             height=height,
             token_ids=ids,
+            device=str(cuda),
+            decoder="quintic-v1" if edit_decoder == "quintic-v1" else "native",
             execution=self._execution,
             dit_slots=self._dit_slots,
             dit_partition=self._dit_partition,

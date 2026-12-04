@@ -15,6 +15,8 @@ from infeream.module.denoisers.image_pruned import (
     validate_attention_query_rows,
 )
 from infeream.workflows.generate_image import _prepare_image_sampling
+from infeream.workflows.h3_image.edit_policy import require_isolated_fc1_worker
+from infeream.workflows.h3_image.fc1_precision import FC1Dispatch
 from infeream.workflows.h3_image.stages import prepare_dit_stages
 
 if TYPE_CHECKING:
@@ -128,12 +130,34 @@ def sample_q4_image_latents(
     attention_query_rows: int = 0,
     execution: Literal["direct", "dag"] = "direct",
     reference: Optional[ImageReference] = None,
+    fc1_precision: str = "fp32_highest",
+    dispatch_stats: Optional[dict] = None,
+    fc1_diagnostics: bool = False,
 ) -> Tensor:
     """Run six trained steps with one dense block slot or two overlapping DAG slots.
 
     Supply equal-length unpadded Qwen features and normalized initial NCHW noise.
     The returned normalized latents feed decode_image_latents.
     """
+    if fc1_precision not in ("fp32_highest", "tf32_first_five"):
+        raise ValueError("Unknown H3 FC1 policy")
+    if fc1_precision == "tf32_first_five":
+        require_isolated_fc1_worker()
+        if (
+            reference is None
+            or dtype != torch.float32
+            or dit_slots != 1
+            or dit_partition != "block"
+            or execution != "dag"
+            or block_row_chunk != 256
+            or packed_cache_bytes
+            or attention_query_rows
+            or not noise.is_cuda
+            or not getattr(weights, "cuda_decode", False)
+        ):
+            raise ValueError(
+                "Five-step FC1 requires the capped FP32 single-slot CUDA Q4 edit configuration"
+            )
     if execution not in ("direct", "dag"):
         raise ValueError("Q4 execution must be direct or dag")
     _validate_dit_slots(
@@ -181,6 +205,23 @@ def sample_q4_image_latents(
             state, config, reference, prompt.shape[1]
         )
 
+    dispatch = None
+    if dispatch_stats is not None:
+        dispatch_stats.update(fc1_precision=None, fc1_dispatch=None)
+    if (
+        reference is not None
+        and dtype == torch.float32
+        and dit_slots == 1
+        and dit_partition == "block"
+        and (dispatch_stats is not None or fc1_precision == "tf32_first_five")
+    ):
+        dispatch = FC1Dispatch(
+            fc1_precision,
+            config.num_layers,
+            tags.numel(),
+            block_row_chunk,
+            diagnostics=fc1_diagnostics and fc1_precision == "tf32_first_five",
+        )
     text = F.linear(
         prompt.to(device=device, dtype=dtype), *checkpoint.condition_projection(dtype)
     )
@@ -238,9 +279,12 @@ def sample_q4_image_latents(
             dit_partition=dit_partition,
             block_row_chunk=block_row_chunk,
             attention_query_rows=attention_query_rows,
+            fc1_dispatch=dispatch,
         )
 
         def velocity(step: int, patches: Tensor) -> Tensor:
+            if dispatch is not None:
+                dispatch.begin_step(step)
             embedding = embeddings[step : step + 1]
             if reference_embedding is not None:
                 embedding = torch.cat((embedding, reference_embedding))
@@ -257,4 +301,13 @@ def sample_q4_image_latents(
                 base = base + F.linear(output, heads[step], biases[step])
             return base
 
-        return state.sample(velocity, on_step)
+        try:
+            result = state.sample(velocity, on_step)
+            if dispatch is not None:
+                dispatch.verify_complete()
+                if dispatch_stats is not None:
+                    dispatch_stats["fc1_precision"] = fc1_precision
+            return result
+        finally:
+            if dispatch is not None and dispatch_stats is not None:
+                dispatch_stats["fc1_dispatch"] = dispatch.report()

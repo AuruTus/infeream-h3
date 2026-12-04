@@ -63,6 +63,14 @@ def test_capped_edit_records_admission_and_accepts_witnessed_first_allocation_oo
     from types import SimpleNamespace
     from infeream.workflows.h3_image import capped_request
 
+    from PIL import Image
+    from infeream.workflows.h3_image import edit_conditioning
+
+    Image.new("RGB", (512, 512)).save(tmp_path / "in.png")
+    monkeypatch.setattr(
+        edit_conditioning, "verify_edit_processor", lambda _path: "fixture"
+    )
+
     def assess(report, *, raised_oom, allow_unmapped_oom):
         assert report is None and raised_oom and allow_unmapped_oom
         return {"outcome": "cuda_oom"}

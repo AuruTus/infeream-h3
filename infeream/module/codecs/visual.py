@@ -36,6 +36,13 @@ class ImageCodecConfig:
     latents_std: tuple[float, ...] = (1.0,) * 24
 
 
+@dataclass(frozen=True)
+class VideoCodecConfig(ImageCodecConfig):
+    decoder_num_layers: int = 36
+    decoder_num_attention_heads: int = 32
+    decoder_rope_dim_ratio: float = 0.75
+    clip_length: int = 17
+    token_drop: int = 3
 
 
 class FrameNorm(nn.GroupNorm):
@@ -407,3 +414,56 @@ class ImageCodec(VisualCodec):
 
     def decode(self, z: Tensor) -> Tensor:
         return self._pixels(z.to(self.post_quant_conv.weight.dtype))
+
+
+class VideoCodec(VisualCodec):
+    def __init__(self, config: VideoCodecConfig):
+        super().__init__(config, True)
+        self.clip_length = config.clip_length
+        self.drop = config.token_drop
+        self.chunk = ceil(self.clip_length / self.temporal_compression_ratio)
+        self.prepad = (-self.clip_length) % self.temporal_compression_ratio
+        self.overlap = (-self.drop) % self.chunk
+
+    def encode(self, x: Tensor) -> GaussianPosterior:
+        x = x.to(self.encoder.conv_in.weight.dtype)
+        if x.size(2) == 1:
+            return posterior(self._moments(x))
+        chunks = []
+        for clip in x.split(self.clip_length, 2):
+            pad = self.clip_length - clip.size(2)
+            if pad:
+                clip = torch.cat((clip, clip[:, :, -1:].expand(-1, -1, pad, -1, -1)), 2)
+            chunks.append(self._moments(clip))
+        moments = torch.cat(chunks, 2)
+        return posterior(moments[:, :, : moments.size(2) - self.drop])
+
+    def decode(self, z: Tensor) -> Tensor:
+        z = z.to(self.post_quant_conv.weight.dtype)
+        length = z.size(2)
+        ratio = self.temporal_compression_ratio
+        pad = (-(length + self.drop)) % self.chunk
+        if pad:
+            z = torch.cat((z, z[:, :, -1:].expand(-1, -1, pad, -1, -1)), 2)
+        count = (length + self.drop + pad) // self.chunk - int(self.drop > 0)
+        if count == 0:
+            return self._pixels(z[:, :, :1])[:, :, self.prepad : self.prepad + 1]
+        parts = []
+        tail = None
+        for i in range(count):
+            start = i * self.chunk
+            pixels = self._pixels(z[:, :, start : start + self.chunk + self.overlap])
+            first = pixels[:, :, self.prepad : self.chunk * ratio]
+            if tail is not None:
+                first = blend(tail, first, self.overlap * ratio - self.prepad, 2)
+            parts.append(first)
+            if self.drop:
+                tail = pixels[:, :, self.chunk * ratio + self.prepad :]
+        if tail is not None:
+            parts.append(tail)
+        pixels = torch.cat(parts, 2)
+        trim = sum(
+            (self.clip_length % ratio or ratio) if k % self.chunk == 0 else ratio
+            for k in range(length, length + pad)
+        )
+        return pixels[:, :, : pixels.size(2) - trim]

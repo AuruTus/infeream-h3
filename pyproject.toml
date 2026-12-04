@@ -10,21 +10,29 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "torch==2.14.0", "triton==3.8.0", "gguf==0.17.1", "safetensors==0.8.0",
-    "tokenizers==0.23.3", "pillow>=11", "numpy>=1.26",
+    "huggingface-hub>=1.0,<2", "tokenizers==0.23.3", "pillow>=11", "numpy>=1.26",
 ]
 license-files = ["NOTICE"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.3,<10"]
+dev = ["ruff==0.17.6", "ty==0.0.107", "build"]
 
 [project.scripts]
-infeream-h3 = "infeream.cli:main"
-infeream-q4 = "infeream.q4:main"
+infeream-h3 = "infeream_h3.cli:main"
+infeream-q4 = "infeream_h3.cli:q4_main"
 
 [tool.setuptools.packages.find]
-include = ["infeream", "infeream.*"]
+include = ["infeream", "infeream.*", "infeream_h3", "infeream_h3.*"]
 namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["cuda: optional synthetic CUDA check", "trained: optional installed trained-product check"]
+
+[tool.ruff.lint]
+ignore = ["UP007", "UP045"]
+
+[tool.setuptools.data-files]
+"share/infeream-h3" = ["UPSTREAM.lock"]
+"share/infeream-h3/patches" = ["patches/*.patch"]

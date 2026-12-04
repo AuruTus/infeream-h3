@@ -7,9 +7,9 @@ import pytest
 import torch
 from PIL import Image
 
-from infeream.cli import render
-from infeream.workflows.h3_image.edit_decoder import decode_edit_quintic_v1
+from infeream.api import ExecutionPolicy, RequestSpec, ResourceBudget, execute, plan
 from infeream.workflows.h3_image.session import Q4ImageSession
+from infeream_h3.edit_decoder import decode_edit_quintic_v1
 
 
 def fixture_codec(decode):
@@ -46,7 +46,10 @@ def test_text_rejects_explicit_edit_decoder_before_device_access(tmp_path, choic
     output = tmp_path / "prior.png"
     output.write_bytes(b"previous")
     with pytest.raises(ValueError, match="requires a reference"):
-        render(tmp_path, "boat", output, edit_decoder=choice)
+        plan(
+            RequestSpec(pack=tmp_path, prompt="boat", output=output),
+            ExecutionPolicy(decoder=choice),
+        )
     assert output.read_bytes() == b"previous"
 
 
@@ -55,6 +58,7 @@ def test_session_rejects_nonfinite_tile_and_can_retry(tmp_path, monkeypatch):
     session._lock = threading.Lock()
     session._device = torch.device("cpu")
     session._pack = SimpleNamespace(encoder=SimpleNamespace(placement="projection"))
+    session._dtype = torch.float32
     session._denoiser = "q4"
     session._execution = "dag"
     session._unpack = "cuda"
@@ -86,6 +90,8 @@ def test_session_rejects_nonfinite_tile_and_can_retry(tmp_path, monkeypatch):
         *,
         reference_image,
         edit_decoder,
+        fc1_precision,
+        edit_details,
     ):
         assert edit_decoder == "quintic-v1"
         canvas = decode_edit_quintic_v1(
@@ -145,19 +151,81 @@ def test_render_forwards_concrete_decoder_to_capped_request_and_session(
 
         def run_request(self, *args, **options):
             assert options["reference_image"] == source
-            return options["edit_decoder"]
+            return {
+                "edit_decoder": options["edit_decoder"],
+                "allocator_limit": {"outcome": "completed"},
+            }
 
     monkeypatch.setattr(capped_request, "render_capped", capped)
     monkeypatch.setattr(
         "infeream.workflows.h3_image.session.Q4ImageSession", FakeSession
     )
-    assert (
-        render(
-            tmp_path,
-            "edit",
-            tmp_path / "out.png",
+    planned = plan(
+        RequestSpec(
+            pack=tmp_path,
+            prompt="edit",
+            output=tmp_path / "out.png",
             reference_image=source,
-            edit_decoder=choice,
+            width=512,
+            height=512,
+        ),
+        ExecutionPolicy(block_row_chunk=256, decoder=choice or "native"),
+        ResourceBudget(allocator_cap_mib=6144),
+    )
+    result = execute(planned)
+    assert result.exit_code == 0 and result.report["edit_decoder"] == expected
+
+
+@pytest.mark.parametrize(
+    "size,precision,dtype",
+    [
+        (1024, "fp32_highest", "fp32"),
+        (512, "tf32_first_five", "fp32"),
+        (512, "fp32_highest", "bf16"),
+    ],
+)
+def test_quintic_rejects_untested_geometry_and_precision(
+    tmp_path, size, precision, dtype
+):
+    req = RequestSpec(
+        pack=tmp_path,
+        prompt="edit",
+        output=tmp_path / "out.png",
+        reference_image=tmp_path / "input.png",
+        width=size,
+        height=size,
+    )
+    with pytest.raises(ValueError, match="512-square exact FP32"):
+        plan(
+            req,
+            ExecutionPolicy(
+                decoder="quintic-v1",
+                dit_dtype=dtype,
+                fc1_precision=precision,
+                block_row_chunk=256,
+            ),
+            ResourceBudget(allocator_cap_mib=6144),
         )
-        == expected
+
+
+def test_publication_identity_covers_community_decoder_bytes(tmp_path, monkeypatch):
+    import hashlib
+
+    from infeream.workflows.h3_image import capped_request
+    from infeream_h3 import edit_decoder
+
+    path = tmp_path / "edit_decoder.py"
+    path.write_bytes(b"original source")
+    monkeypatch.setattr(edit_decoder, "__file__", str(path))
+    monkeypatch.setattr(capped_request, "local_pack_identity", lambda *args: "pack")
+    monkeypatch.setattr(capped_request, "runtime_digest", lambda: "runtime")
+    args = {"pack": tmp_path, "edit_decoder": "quintic-v1"}
+    before = capped_request._render_identity(args)
+    assert (
+        before["edit_decoder_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    path.write_bytes(b"changed during rendering")
+    assert capped_request._render_identity(args) != before
+    assert "edit_decoder_sha256" not in capped_request._render_identity(
+        {"pack": tmp_path}
     )

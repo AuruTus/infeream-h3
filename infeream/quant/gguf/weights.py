@@ -186,6 +186,14 @@ class GGUFWeights(GGUFDirectory):
                         retained.avoided += cached.numel()
                     else:
                         retained.filled.add(key)
+            except BaseException as failure:
+                if retained is not None and getattr(
+                    failure, "_gguf_drain_failed", False
+                ):
+                    # Cross-stream storage lifetime was registered before submission.
+                    # An unknown finish point also forbids explicit cache reuse.
+                    retained.arena = None
+                raise
             finally:
                 # A caller can hold the exception traceback beyond the request lifetime.
                 del cached

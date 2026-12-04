@@ -70,7 +70,9 @@ class TextRotary(nn.Module):
             self.inv_freq.copy_(self._frequencies(self.inv_freq.device))
         return self
 
-    def forward(self, hidden: Tensor, positions: Optional[Tensor] = None) -> QwenContext:
+    def forward(
+        self, hidden: Tensor, positions: Optional[Tensor] = None
+    ) -> QwenContext:
         # Text uses identical temporal, height and width positions on all three axes.
         # Qwen casts the rotary buffer with the module, then evaluates angles in FP32.
         inv_freq = self.inv_freq.to(device=hidden.device, dtype=torch.float32)

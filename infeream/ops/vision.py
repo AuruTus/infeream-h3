@@ -22,21 +22,22 @@ def _attend(Q, K, V, Out, rows: tl.constexpr, dim: tl.constexpr, scale: tl.const
     acc = tl.full((64, 128), 0.0, tl.float32)
     denom = tl.full((64,), 0.0, tl.float32)
     high = tl.full((64,), -float("inf"), tl.float32)
-    for step in range(tl.cdiv(rows, 64)):
-        key = (tl.cdiv(rows, 64) - 1 - step) * 64 + tl.arange(0, 64)
+    tiles = (rows + 63) // 64
+    for step in range(tiles):
+        key = (tiles - 1 - step) * 64 + tl.arange(0, 64)
         offset = base + key[:, None] * dim + col[None, :]
         valid = (key[:, None] < rows) & (col[None, :] < dim)
         k = tl.load(K + offset, mask=valid, other=0.0).to(tl.float16)
         v = tl.load(V + offset, mask=valid, other=0.0).to(tl.float16)
         scores = tl.dot(q, tl.trans(k))
         scores = tl.where(key[None, :] < rows, scores, -float("inf"))
-        new_high = tl.maximum(high, tl.max(scores, 1))
+        new_high = tl.maximum(high, tl.max(scores, 1))  # ty: ignore[invalid-argument-type]  # Triton JIT reduction.
         rescale = tl.exp2((high - new_high) * 1.4426950408889634)
         prob = tl.exp2(
             scores * 1.4426950408889634 - new_high[:, None] * 1.4426950408889634
         )
         acc = tl.dot(prob.to(tl.float16), v, acc * rescale[:, None])
-        denom = denom * rescale + tl.sum(prob, 1)
+        denom = denom * rescale + tl.sum(prob, 1)  # ty: ignore[invalid-argument-type]  # Triton JIT reduction.
         high = new_high
     output = (acc * (1.0 / denom)[:, None]).to(tl.float16).to(tl.float32)
     tl.store(
@@ -46,27 +47,35 @@ def _attend(Q, K, V, Out, rows: tl.constexpr, dim: tl.constexpr, scale: tl.const
     )
 
 
-def reverse_tile_attention(q, k, v):
+def reverse_tile_attention(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor
+) -> torch.Tensor:
+    """Compute unmasked self-attention for one frame; return newly owned FP32 heads."""
     batch, heads, rows, dim = q.shape
     if (
         batch != 1
+        or min(heads, rows) < 1
         or dim != 72
         or q.dtype != torch.float32
         or not q.is_cuda
+        or k.dtype != q.dtype
+        or v.dtype != q.dtype
+        or k.device != q.device
+        or v.device != q.device
         or k.shape != q.shape
         or v.shape != q.shape
     ):
         raise ValueError("Expected single-frame FP32 vision heads of width 72")
     out = torch.empty_like(q, memory_format=torch.contiguous_format)
     with torch.cuda.device(q.device):
-        _attend[(triton.cdiv(rows, 64), heads)](
+        _attend[((rows + 63) // 64, heads)](
             q.contiguous(),
             k.contiguous(),
             v.contiguous(),
             out,
-            rows,
-            dim,
-            1 / math.sqrt(dim),
+            rows,  # ty: ignore[invalid-argument-type]  # Triton specializes this dimension.
+            dim,  # ty: ignore[invalid-argument-type]  # Triton specializes this dimension.
+            1 / math.sqrt(dim),  # ty: ignore[invalid-argument-type]  # JIT specializes the scale.
             num_warps=4,  # ty: ignore[unknown-argument]  # Triton launch metadata
             num_stages=1,  # ty: ignore[unknown-argument]
         )
@@ -79,7 +88,7 @@ def _patch(X, W, Y, rows: tl.constexpr, cols: tl.constexpr, width: tl.constexpr)
     col = tl.program_id(1) * 64 + tl.arange(0, 64)
     inner = tl.arange(0, 32)
     acc = tl.full((32, 64), 0.0, tl.float16)
-    for i in range(tl.cdiv(width, 32)):
+    for i in range((width + 31) // 32):
         ix = i * 32 + inner
         x = tl.load(
             X + row[:, None] * width + ix[None, :],
@@ -99,13 +108,36 @@ def _patch(X, W, Y, rows: tl.constexpr, cols: tl.constexpr, width: tl.constexpr)
     )
 
 
-def patch_projection(patches, weight, bias):
+def patch_projection(
+    patches: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor
+) -> torch.Tensor:
     """Accumulate the im2col dot in FP16, then add the checkpoint bias in FP32."""
+    if (
+        patches.ndim != 2
+        or weight.ndim != 2
+        or min(*patches.shape, *weight.shape) < 1
+        or patches.shape[1] != weight.shape[1]
+        or bias.shape != (weight.shape[0],)
+        or not patches.is_cuda
+        or patches.device != weight.device
+        or patches.device != bias.device
+        or not patches.is_floating_point()
+        or weight.dtype != torch.float16
+        or bias.dtype != torch.float32
+    ):
+        raise ValueError(
+            "Expected CUDA patches, FP16 kernel [out,in] and FP32 bias [out]"
+        )
     x = patches.to(torch.float16).contiguous()
     cols, width = weight.shape
     y = torch.empty((len(x), cols), device=x.device, dtype=torch.float16)
     with torch.cuda.device(x.device):
-        _patch[(triton.cdiv(len(x), 32), triton.cdiv(cols, 64))](
-            x, weight.contiguous(), y, len(x), cols, width
+        _patch[((len(x) + 31) // 32, (cols + 63) // 64)](
+            x,
+            weight.contiguous(),
+            y,
+            len(x),  # ty: ignore[invalid-argument-type]  # JIT specializes the row count.
+            cols,  # ty: ignore[invalid-argument-type]  # Triton specializes this dimension.
+            width,  # ty: ignore[invalid-argument-type]  # Triton specializes this dimension.
         )
     return y.float() + bias

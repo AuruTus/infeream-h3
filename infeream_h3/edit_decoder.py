@@ -5,7 +5,7 @@ from torch import Tensor
 
 from infeream.module.codecs.visual import ImageCodec
 from infeream.workflows.generate_image import _image_channels, decoder_output_to_rgb
-from infeream.workflows.h3_image.tiles import _tile_axis
+from infeream.workflows.h3_image.reference_vae import _tile_axis
 
 
 @torch.inference_mode()
