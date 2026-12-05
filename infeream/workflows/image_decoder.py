@@ -3,8 +3,8 @@
 from pathlib import Path
 from typing import Union
 
-from safetensors import safe_open
 import torch
+from safetensors import safe_open
 
 from infeream.adapters.h3.configuration import read_image_codec_config
 from infeream.module.codecs.visual import ImageCodec
@@ -32,7 +32,8 @@ def load_image_decoder(
 
     path = image_directory / "vae/diffusion_pytorch_model.safetensors"
     with safe_open(path, framework="pt", device="cpu") as source:
-        for key in source.keys():
+        parameter_names = source.keys()
+        for key in parameter_names:
             if (
                 not key.startswith(("decoder.", "post_quant_conv."))
                 or key == "decoder.mask_token"

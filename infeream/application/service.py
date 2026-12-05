@@ -122,9 +122,12 @@ def plan(
             "Editing requires explicit capped Q4 CUDA DAG with projection Qwen"
         )
     source_size = None
-    reference_canvas = (1024, 1024) if edit else None
+    reference_canvas = None
     if request.reference_image is not None:
-        from infeream.adapters.h3.reference_geometry import reference_geometry
+        from infeream.adapters.h3.reference_geometry import (
+            REFERENCE_LONG_EDGE,
+            reference_geometry,
+        )
         from infeream.workflows.h3_image.artifacts import (
             _open_edit_reference,
             _validate_edit_output,
@@ -132,8 +135,9 @@ def plan(
 
         try:
             _validate_edit_output(request.reference_image, request.output)
-            # Offline manifest plans may precede asset installation. The capped
-            # worker always reopens and validates the actual input before CUDA.
+            # Offline manifest plans use the largest allowed reference canvas.
+            # Execution replans with the actual source before worker dispatch.
+            reference_canvas = (REFERENCE_LONG_EDGE, REFERENCE_LONG_EDGE)
             if request.reference_image.is_file():
                 with _open_edit_reference(
                     request.reference_image, target=(request.width, request.height)
@@ -338,16 +342,14 @@ def plan(
         raise UnsupportedConfiguration(
             "Rectangular rendering requires its capped product profile"
         )
-    check_estimate = rectangular or (
-        edit and (request.width, request.height) != (512, 512)
-    )
-    if (
-        check_estimate
-        and geometry is not None
-        and (
-            b.allocator_cap_mib is None
-            or geometry.estimated_peak_bytes > b.allocator_cap_mib << 20
+    if rectangular and geometry is not None and b.allocator_cap_mib is None:
+        raise UnsupportedConfiguration(
+            "Rectangular rendering requires a native allocator budget"
         )
+    if (
+        geometry is not None
+        and b.allocator_cap_mib is not None
+        and geometry.estimated_peak_bytes > b.allocator_cap_mib << 20
     ):
         raise UnsupportedConfiguration(
             "Image workload estimate exceeds the native allocator budget"

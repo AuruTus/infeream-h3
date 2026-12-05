@@ -10,7 +10,6 @@ if TYPE_CHECKING:
 
 from dataclasses import dataclass
 
-import torch
 from torch import Tensor, nn
 
 

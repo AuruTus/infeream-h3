@@ -8,9 +8,9 @@ from typing import Union
 
 import torch
 
+from infeream.graph import GraphNode, ModelDAG
 from infeream.module.denoisers.image import ImageConfig, ImageDenoiser
 from infeream.module.denoisers.image_block import BlockConfig, ImageTransformerBlock
-from infeream.graph import GraphNode, ModelDAG
 from infeream.planning import (
     BlockEstimate,
     ByteUnit,
@@ -23,7 +23,6 @@ from infeream.runtime import (
     StreamingResult,
     StreamingSession,
 )
-
 
 _LOCAL_STREAMING_BUDGET = ResourceBudget(
     vram_bytes=8 * ByteUnit.GiB,

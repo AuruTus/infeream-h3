@@ -4,6 +4,8 @@ import sys
 from threading import current_thread, main_thread
 from typing import Literal, Optional, Union
 
+from infeream.adapters.h3.geometry import validate_target_dimensions
+
 FC1Precision = Literal["fp32_highest", "tf32_first_five"]
 EDIT_TARGET_SIZES = (512, 1024, 2048)
 
@@ -24,8 +26,7 @@ def validate_edit_policy(
     packed_cache_mib: int,
 ) -> None:
     """Validate resolved settings; dynamic allocator admission stays with the renderer."""
-    if width * height > 2048**2:
-        raise ValueError("Editing exceeds the capped profile pixel budget")
+    validate_target_dimensions(width, height)
     if fc1_precision == "tf32_first_five" and (
         width != height or width not in EDIT_TARGET_SIZES
     ):

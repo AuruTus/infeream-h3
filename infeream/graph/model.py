@@ -17,11 +17,11 @@ class GraphNode:
     def __post_init__(self):
         if not self.stage_id:
             raise ValueError("Empty stage ID")
-        for field in ("inputs", "outputs", "optional_inputs"):
-            names = tuple(getattr(self, field))
+        for attr in ("inputs", "outputs", "optional_inputs"):
+            names = tuple(getattr(self, attr))
             if any(not name for name in names) or len(set(names)) != len(names):
-                raise ValueError(f"Invalid {field} on {self.stage_id}")
-            object.__setattr__(self, field, names)
+                raise ValueError(f"Invalid {attr} on {self.stage_id}")
+            object.__setattr__(self, attr, names)
         if not set(self.optional_inputs).issubset(self.inputs):
             raise ValueError(f"Unknown optional input on {self.stage_id}")
 
@@ -78,8 +78,8 @@ class ModelDAG:
     inputs: tuple[str, ...] = ()
 
     def __post_init__(self):
-        for field in ("nodes", "tensor_dependencies", "inputs"):
-            object.__setattr__(self, field, tuple(getattr(self, field)))
+        for attr in ("nodes", "tensor_dependencies", "inputs"):
+            object.__setattr__(self, attr, tuple(getattr(self, attr)))
         object.__setattr__(
             self, "order_edges", tuple(tuple(e) for e in self.order_edges)
         )

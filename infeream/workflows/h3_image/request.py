@@ -39,9 +39,9 @@ def run_request(
     fc1_precision: FC1Precision = "fp32_highest",
     edit_decoder: Optional[str] = None,
 ) -> dict:
+    _validate_request(prompt, width, height, output)
     from infeream.workflows.h3_image.session import Q4ImageSession
 
-    _validate_request(prompt, width, height, output)
     if reference_image is None and fc1_precision != "fp32_highest":
         raise ValueError("FC1 precision opt-in requires a Q4 reference edit")
     if fc1_precision == "tf32_first_five":

@@ -1,8 +1,9 @@
 """Declarations for logical model stages. Shapes use pipeline-wide dimension names."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping, Optional, Union
+from typing import Optional, Union
 
 import torch
 from torch import nn
@@ -56,7 +57,7 @@ def check_tensor_value(
 ) -> None:
     if value is None and spec.optional:
         return
-    if not isinstance(value, torch.Tensor):
+    if not torch.is_tensor(value):
         raise ValueError(f"{spec.name}: expected a tensor")
     if value.dtype != spec.dtype:
         raise ValueError(f"{spec.name}: expected {spec.dtype}, got {value.dtype}")

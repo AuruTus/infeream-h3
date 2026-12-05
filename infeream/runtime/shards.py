@@ -1,11 +1,11 @@
 """Plan and read packed block state from immutable, indexed safetensors shards."""
 
-from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
-from dataclasses import dataclass
 import json
 import mmap
 import os
+from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 

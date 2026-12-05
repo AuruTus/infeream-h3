@@ -372,6 +372,10 @@ class Q4ImageSession:
                         failure.add_note(
                             f"Session closed after CUDA drain failed: {drain_error}"
                         )
+                        cause = failure.__cause__ or failure.__context__
+                        if cause is not None:
+                            raise failure from cause
+                        raise failure from drain_error
                 raise
 
     def _run(
@@ -448,23 +452,23 @@ class Q4ImageSession:
             pinned = torch.cuda.memory.host_memory_stats()
             disk_after = process_read_bytes()
             guest_after = guest_reads()
-            phase_stats[name] = dict(
-                pinned_active_peak_bytes=pinned["active_bytes.peak"],
-                pinned_reserved_peak_bytes=pinned["allocated_bytes.peak"],
-                seconds=perf_counter() - start,
-                guest_device_read_bytes=(
+            phase_stats[name] = {
+                "pinned_active_peak_bytes": pinned["active_bytes.peak"],
+                "pinned_reserved_peak_bytes": pinned["allocated_bytes.peak"],
+                "seconds": perf_counter() - start,
+                "guest_device_read_bytes": (
                     guest_after - guest_before
                     if guest_before is not None and guest_after is not None
                     else None
                 ),
-                process_storage_read_bytes=(
+                "process_storage_read_bytes": (
                     disk_after - disk_before
                     if disk_before is not None and disk_after is not None
                     else None
                 ),
-                peak_allocated_bytes=torch.cuda.max_memory_allocated(cuda),
-                peak_reserved_bytes=torch.cuda.max_memory_reserved(cuda),
-            )
+                "peak_allocated_bytes": torch.cuda.max_memory_allocated(cuda),
+                "peak_reserved_bytes": torch.cuda.max_memory_reserved(cuda),
+            }
             if reference_image is not None:
                 phase_stats[name]["process_rss_high_water_at_phase_end_bytes"] = (
                     resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
@@ -570,7 +574,9 @@ class Q4ImageSession:
             def load_and_decode() -> torch.Tensor:
                 codec = load_image_decoder(image_dir, cuda, preallocate_tiles=True)
                 if edit_decoder == "quintic-v1":
-                    from infeream.workflows.h3_image.edit_decoder import decode_edit_quintic_v1
+                    from infeream.workflows.h3_image.edit_decoder import (
+                        decode_edit_quintic_v1,
+                    )
 
                     return decode_edit_quintic_v1(codec, latents)
                 raw = decode_raw_image_latents(codec, latents)
@@ -774,15 +780,15 @@ class Q4ImageSession:
             request_pinned_reserved_peak_bytes=request_pinned_reserved,
             session_setup_seconds=self.setup_seconds,
             session_first_request=self._first_request,
-            conditioning_cache=dict(
-                hit=hit,
-                hits=self._hits + int(hit),
-                misses=self._misses + int(not hit),
-                max_bytes=self._cache_limit,
-                charged_bytes=new_bytes or old_bytes,
-                admission_host_payload_peak_bytes=old_bytes + new_bytes,
-                admission_seconds=admission_seconds,
-            ),
+            conditioning_cache={
+                "hit": hit,
+                "hits": self._hits + int(hit),
+                "misses": self._misses + int(not hit),
+                "max_bytes": self._cache_limit,
+                "charged_bytes": new_bytes or old_bytes,
+                "admission_host_payload_peak_bytes": old_bytes + new_bytes,
+                "admission_seconds": admission_seconds,
+            },
             process_rss_high_water_bytes=resource.getrusage(
                 resource.RUSAGE_SELF
             ).ru_maxrss

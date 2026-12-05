@@ -5,6 +5,8 @@ from math import floor, isfinite, sqrt
 
 # The released VAE compresses by 16 and the DiT projects 2-by-2 latent patches.
 H3_ALIGNMENT = 32
+H3_MAX_DIMENSION = 4096
+H3_MAX_PIXELS = 2048**2
 
 
 @dataclass(frozen=True)
@@ -19,6 +21,33 @@ def _positive_integer(value: int) -> bool:
     return type(value) is int and value > 0
 
 
+def _validate_dimensions(
+    width: int,
+    height: int,
+    alignment: int,
+    min_dimension: int,
+    max_dimension: int,
+    max_pixels: int,
+) -> None:
+    if not _positive_integer(width) or not _positive_integer(height):
+        raise ValueError("Supply a positive integer width and height")
+    if width % alignment or height % alignment:
+        raise ValueError(f"Pixel dimensions must be multiples of {alignment}")
+    if min(width, height) < min_dimension or max(width, height) > max_dimension:
+        raise ValueError(
+            f"Resolved dimensions exceed the dimension limits ({min_dimension} to {max_dimension})"
+        )
+    if width * height > max_pixels:
+        raise ValueError(f"Aligned resolution exceeds the {max_pixels}-pixel budget")
+
+
+def validate_target_dimensions(width: int, height: int) -> None:
+    """Validate an exact H3 product target independently of resolution selection or GPU policy."""
+    _validate_dimensions(
+        width, height, H3_ALIGNMENT, H3_ALIGNMENT, H3_MAX_DIMENSION, H3_MAX_PIXELS
+    )
+
+
 def resolve_resolution(
     *,
     width: int | None = None,
@@ -29,8 +58,8 @@ def resolve_resolution(
     source_height: int | None = None,
     alignment: int = H3_ALIGNMENT,
     min_dimension: int = H3_ALIGNMENT,
-    max_dimension: int = 4096,
-    max_pixels: int = 2048**2,
+    max_dimension: int = H3_MAX_DIMENSION,
+    max_pixels: int = H3_MAX_PIXELS,
 ) -> ResolvedResolution:
     """Resolve exact pixels or decimal megapixels. All budgets apply to the result.
 
@@ -58,15 +87,8 @@ def resolve_resolution(
     if megapixels is None:
         if aspect_ratio is not None:
             raise ValueError("An aspect ratio requires megapixels")
-        if (
-            width is None
-            or height is None
-            or not _positive_integer(width)
-            or not _positive_integer(height)
-        ):
+        if width is None or height is None:
             raise ValueError("Supply a positive integer width and height")
-        if width % alignment or height % alignment:
-            raise ValueError(f"Pixel dimensions must be multiples of {alignment}")
     else:
         if width is not None or height is not None:
             raise ValueError("Choose either width and height or megapixels")
@@ -85,9 +107,8 @@ def resolve_resolution(
         width = floor(ideal_width / alignment + 0.5) * alignment
         height = floor(ideal_height / alignment + 0.5) * alignment
 
-    if min(width, height) < min_dimension or max(width, height) > max_dimension:
-        raise ValueError("Resolved dimensions exceed the configured dimension limits")
-    if width * height > max_pixels:
-        raise ValueError("Aligned resolution exceeds the configured pixel budget")
+    _validate_dimensions(
+        width, height, alignment, min_dimension, max_dimension, max_pixels
+    )
     deviation = abs((width / height) / ratio - 1.0) if ratio is not None else 0.0
     return ResolvedResolution(width, height, width * height / 1_000_000, deviation)
