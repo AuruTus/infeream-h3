@@ -6,20 +6,34 @@ native extensions and runtime modification of import machinery are outside
 this AST model. A recognized module loader with an unknown target fails closed.
 """
 
+import argparse
 import ast
 import sys
+import tomllib
 from collections import defaultdict, deque
+from configparser import ConfigParser
 from graphlib import CycleError, TopologicalSorter
 from importlib.util import resolve_name
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {"benchmarks", "research", "scripts", "tests"}
+CONSOLE_SCRIPTS = {"infeream": "infeream.cli:main"}
+RETIRED_MODULES = {
+    "infeream/__main__.py",
+    "infeream/allocator_evidence.py",
+    "infeream/q4.py",
+    "infeream/cli/__main__.py",
+    "infeream/cli/legacy.py",
+    "infeream/benchmark.py",
+    "infeream/stream.py",
+}
 # New top-level product packages and modules need an explicit contract.
 ALLOWED = {
     "root": set(),
-    "__main__": {"cli", "q4"},
+    "worker_entry": {"application", "cli"},
     "api": {"application"},
     "application": {"planning", "workflows", "adapter_metadata"},
     "cli": {"api", "application"},
@@ -41,14 +55,11 @@ ALLOWED = {
     "adapter_metadata": set(),
     "quant": {"ops"},
     "ops": set(),
-    "benchmark": {"module", "planning", "runtime", "workflows"},
     "graph": set(),
     "pipeline": {"graph"},
     "validation": {"pipeline"},
     "scheduling": {"graph"},
     "allocator_evidence": set(),
-    "q4": {"application", "cli", "workflows"},
-    "stream": {"module", "runtime", "workflows"},
     "compat": {"module", "adapters", "quant"},
 }
 # Importing either of these declarations also executes its namespace initializers.
@@ -95,8 +106,6 @@ UNREACHABLE = {
         "cli",
         "application",
         "api",
-        "benchmark",
-        "q4",
         "compat",
     },
     "planning": {
@@ -137,12 +146,17 @@ LOADERS = {
 WORKER = "infeream.workflows.h3_image.single_worker"
 WORKER_ENTRY = ast.dump(
     ast.parse(
-        'if __name__ == "__main__":\n from infeream.cli.legacy import worker_main\n worker_main(single_child=True)'
+        'if __name__ == "__main__":\n'
+        " from infeream.application.service import legacy_request\n"
+        " from infeream.cli.commands.q4 import main\n"
+        " main(legacy_request, _single_child=True)"
     ).body[0]
 )
 
 
 def _role(module: str) -> str:
+    if module == "infeream.planning.allocator_evidence":
+        return "allocator_evidence"
     if module in FACADES:
         return "compat"
     if module in METADATA:
@@ -150,7 +164,13 @@ def _role(module: str) -> str:
     if "." not in module:
         return "root"
     physical = module.split(".")[1]
-    if physical in {"root", "compat", "adapter_metadata"}:
+    if physical in {
+        "root",
+        "compat",
+        "adapter_metadata",
+        "worker_entry",
+        "allocator_evidence",
+    }:
         return f"unclassified({physical})"
     return physical
 
@@ -352,7 +372,7 @@ def _targets(tree: ast.Module, package: str, module: str) -> list[tuple[int, str
             edges.append(
                 (
                     getattr(node, "lineno", 1),
-                    "__main__" if id(node) in entry else owner,
+                    "worker_entry" if id(node) in entry else owner,
                     target,
                 )
             )
@@ -443,9 +463,26 @@ def violations(root: Path) -> list[str]:
                     else ".".join(parts[:2])
                 )
                 dest = _role(dep)
+                if module == "infeream.cli.router" and dest not in {"root", "cli"}:
+                    errors.append(
+                        f"{where}: forbidden router dependency {target}; delegate to a command module"
+                    )
+                if (
+                    source == "cli"
+                    and module != "infeream.cli.commands.q4"
+                    and target.startswith("infeream.application.service")
+                ):
+                    errors.append(
+                        f"{where}: forbidden application service dependency {target}; use the public API"
+                    )
                 if source != dest and dest != "root":
                     layers[source].add(dest)
-                    if dest not in ALLOWED[source]:
+                    session_export = (
+                        module == "infeream.api"
+                        and target
+                        == "infeream.workflows.h3_image.session.Q4ImageSession"
+                    )
+                    if dest not in ALLOWED[source] and not session_export:
                         errors.append(
                             f"{where}: {source} -> {dest} forbidden ({target})"
                         )
@@ -463,7 +500,58 @@ def violations(root: Path) -> list[str]:
     return sorted(set(errors))
 
 
+def cli_violations(root: Path) -> list[str]:
+    with (root / "pyproject.toml").open("rb") as config:
+        project = tomllib.load(config)["project"]
+    errors = []
+    if project.get("scripts") != CONSOLE_SCRIPTS or project.get("gui-scripts"):
+        errors.append("pyproject.toml: expected only infeream = infeream.cli:main")
+    for path in sorted(RETIRED_MODULES):
+        if (root / path).exists():
+            errors.append(f"{path}: retired product module")
+    return errors
+
+
+def wheel_violations(wheel: Path) -> list[str]:
+    with ZipFile(wheel) as archive:
+        paths = set(archive.namelist())
+        metadata = set()
+        errors = []
+        for path in sorted(paths):
+            parts = PurePosixPath(path).parts
+            if parts[0].endswith(".dist-info"):
+                metadata.add(parts[0])
+                continue
+            # Wheels may put importable modules in either library directory.
+            if len(parts) > 2 and parts[0].endswith(".data"):
+                if parts[1] == "scripts":
+                    errors.append(f"{wheel.name}: extra executable {path}")
+                if parts[1] in {"purelib", "platlib"}:
+                    parts = parts[2:]
+            if parts[0] in TOOLS or "/".join(parts) in RETIRED_MODULES:
+                errors.append(f"{wheel.name}: checkout-only or retired module {path}")
+        if len(metadata) != 1:
+            return [*errors, f"{wheel.name}: expected one .dist-info directory"]
+        entries = f"{metadata.pop()}/entry_points.txt"
+        groups = ConfigParser(interpolation=None)
+        groups.optionxform = lambda optionstr: optionstr
+        if entries in paths:
+            groups.read_string(archive.read(entries).decode())
+        if (
+            "console_scripts" not in groups
+            or dict(groups["console_scripts"]) != CONSOLE_SCRIPTS
+            or groups.has_section("gui_scripts")
+        ):
+            errors.append(f"{wheel.name}: expected only infeream = infeream.cli:main")
+        return errors
+
+
 if __name__ == "__main__":
-    findings = violations(ROOT)
-    print("\n".join(findings) if findings else "Product import boundaries passed.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wheel", type=Path, help="Also inspect the built wheel")
+    args = parser.parse_args()
+    findings = violations(ROOT) + cli_violations(ROOT)
+    if args.wheel:
+        findings.extend(wheel_violations(args.wheel))
+    print("\n".join(findings) if findings else "Product architecture checks passed.")
     sys.exit(bool(findings))

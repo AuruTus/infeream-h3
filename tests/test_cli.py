@@ -160,23 +160,31 @@ def test_release_commands_and_worker_entry(capsys):
     help_text = capsys.readouterr().out
     assert "{run,plan,inspect}" in help_text
     for module in (
+        "infeream.allocator_evidence",
+        "infeream.cli.legacy",
         "infeream.q4",
         "infeream.stream",
         "infeream.__main__",
         "infeream.cli.__main__",
     ):
         assert find_spec(module) is None
-    for command in ("image", "bench", "research"):
+    for command in ("image", "q4", "bench", "policy", "research"):
         with pytest.raises(SystemExit) as rejected:
             cli.main([command])
         assert rejected.value.code == 2
-    result = subprocess.run(
-        [sys.executable, "-m", "infeream.cli.legacy", "--help"],
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-    assert "--allocator-cap-mib" in result.stdout
+    from infeream.workflows.h3_image.recommended import _worker
+
+    code, report = _worker({"pack": "absent", "prompt": "test"})
+    assert code == 2
+    assert "rendering requires --output" in report["stderr"]
+
+
+def test_public_session_and_request_exports():
+    from infeream.application.service import legacy_request
+    from infeream.workflows.h3_image.session import Q4ImageSession
+
+    assert api.run_request is legacy_request
+    assert api.Q4ImageSession is Q4ImageSession
 
 
 @pytest.mark.parametrize(

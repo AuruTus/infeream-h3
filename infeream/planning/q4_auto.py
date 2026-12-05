@@ -10,7 +10,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from typing import Optional
 
-from infeream.allocator_evidence import check_limit
+from infeream.planning.allocator_evidence import check_limit
 
 from . import cost as _cost
 from .q4_calibration import MIB, layer_sizes, pinned_peaks, validate

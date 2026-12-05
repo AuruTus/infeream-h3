@@ -89,7 +89,7 @@ def allocator(monkeypatch):
 def test_auto_cap_tracks_live_free_and_allows_only_witnessed_first_oom(
     allocator, monkeypatch
 ):
-    from infeream.allocator_evidence import NATIVE_ENTRY_COUNTERS
+    from infeream.planning.allocator_evidence import NATIVE_ENTRY_COUNTERS
 
     state = allocator
     state.config = "expandable_segments:True"

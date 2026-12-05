@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from infeream.allocator_evidence import unused_native_counters
+from infeream.planning.allocator_evidence import unused_native_counters
 from infeream.planning.q4_admission import POLICY_FIELDS, measured_policy_fields
 from infeream.planning.q4_calibration import (
     MIB,
@@ -22,9 +22,7 @@ from infeream.workflows.h3_image.artifacts import (
 )
 
 
-def _worker(
-    options: dict, reports=(), *, module="infeream.cli.legacy", expandable=False
-):
+def _worker(options: dict, reports=(), *, module=None, expandable=False):
     # Keep a source checkout or --target wheel ahead of any other installation
     # and suppress Python's implicit import from the caller's working directory.
     package_root = Path(__file__).resolve().parents[3]
@@ -32,7 +30,12 @@ def _worker(
         str(package_root),
         *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)),
     ]
-    argv = [sys.executable, "-P", "-m", module]
+    entry = (
+        ["-m", module]
+        if module
+        else ["-c", "from infeream.cli.commands.q4 import main; main()"]
+    )
+    argv = [sys.executable, "-P", *entry]
     for key, value in options.items():
         if value is not None:
             flag = "--" + key.replace("_", "-")

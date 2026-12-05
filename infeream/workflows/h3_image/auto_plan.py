@@ -7,7 +7,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Optional
 
-from infeream.allocator_evidence import check_limit
+from infeream.planning.allocator_evidence import check_limit
 from infeream.planning.q4_auto import (
     FIXED_POLICY,
     budget_mib,

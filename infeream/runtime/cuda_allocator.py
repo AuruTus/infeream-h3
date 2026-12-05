@@ -6,7 +6,7 @@ from typing import Optional
 
 import torch
 
-from infeream.allocator_evidence import unused_native_counters
+from infeream.planning.allocator_evidence import unused_native_counters
 
 
 def snapshot_summary(snapshot, device_index):

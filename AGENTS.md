@@ -1,6 +1,6 @@
 # Working on Infeream H3
 
-Read [the quickstart](README.md) and [profile limits](docs/support-matrix.md). The release ships the upstream application CLI under `infeream/`. Keep product-specific decoder code with the H3 image workflow. Plan and execute requests through the public Application API. Benchmarks and research tooling belong in the upstream repository.
+Read [the quickstart](README.md) and [profile limits](docs/support-matrix.md). The sole public executable, `infeream`, registers `run`, `plan` and `inspect` in `infeream.cli.router`. Keep argument parsing and presentation in `infeream.cli.commands`. Keep product-specific decoder code with the H3 image workflow. Plan and execute requests through the public Application API. Benchmarks and research tooling belong in the upstream repository.
 
 ## Updating upstream
 
@@ -8,4 +8,4 @@ Start with `python scripts/sync_upstream.py check`. `UPSTREAM.lock` records the 
 
 ## Validation
 
-Run `python scripts/check_architecture.py`, `ruff check infeream/cli/__init__.py infeream/workflows/h3_image/edit_decoder.py scripts`, `ruff format --check infeream/cli/__init__.py infeream/workflows/h3_image/edit_decoder.py scripts`, `ty check infeream/cli/__init__.py infeream/workflows/h3_image/edit_decoder.py scripts` and `CUDA_VISIBLE_DEVICES='' python -m pytest -q`. Follow [the installed-wheel checks](CONTRIBUTING.md). Use Python 3.12, explicit public types and lowercase conventional commit subjects. Keep model files, private paths and research artifacts out of the package. Update user documentation when behavior changes.
+Run `python scripts/check_architecture.py`, `ruff check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts`, `ruff format --check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts`, `ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts` and `CUDA_VISIBLE_DEVICES='' python -m pytest -q`. Follow [the installed-wheel checks](CONTRIBUTING.md). Use Python 3.12, explicit public types and lowercase conventional commit subjects. Keep model files, private paths and research artifacts out of the package. Update user documentation when behavior changes.

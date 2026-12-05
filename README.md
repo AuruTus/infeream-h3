@@ -26,4 +26,6 @@ To edit your own 512 × 512 RGB PNG at 2048 × 2048, run `examples/edit.sh /path
 
 Use `plan` with the same arguments to check a request on CPU. Add `--json` for a machine-readable report. TOML manifests remain supported through `--config`. [Shell examples](examples/)
 
+Python clients can use `from infeream.api import plan, execute`. The same module exports `Q4ImageSession` and `run_request`.
+
 [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Notices](NOTICE)

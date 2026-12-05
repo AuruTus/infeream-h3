@@ -13,7 +13,7 @@ NATIVE_ENTRY_COUNTERS = (
 )
 
 
-def unused_native_counters(stats, *, exact=False):
+def unused_native_counters(stats: object, *, exact: bool = False) -> dict[str, int]:
     """Extract virgin native counters from raw PyTorch stats or verify an exact receipt."""
     if not isinstance(stats, dict) or (
         exact and set(stats) != set(NATIVE_ENTRY_COUNTERS)
@@ -31,7 +31,7 @@ def _require(ok, reason):
         raise ValueError(reason)
 
 
-def check_limit(row, cap, mode, identity):
+def check_limit(row: dict, cap: int, mode: str, identity: dict) -> None:
     """Validate a complete native allocator limit receipt and active mappings."""
     limit = row["allocator_limit"]
     n = cap * (1 << 20)

@@ -4,20 +4,17 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Literal, Union
+from typing import TYPE_CHECKING, Literal, Union
 
 from infeream.application.contracts import ExecutionPolicy, ResourceBudget
 from infeream.application.inspection import available_denoisers
-from infeream.application.service import (
-    LegacyRenderer,
-    execute_auto,
-    execute_explicit,
-    execute_recommended,
-    execute_selected,
-    legacy_plan,
-    select_measured,
-)
-from infeream.cli import _add_fc1_option
+from infeream.application.service import legacy_request as run_request
+
+from .request import add_fc1_option
+
+if TYPE_CHECKING:
+    from infeream.application.service import LegacyRenderer
+
 
 DEFAULT_EXECUTION = ExecutionPolicy().execution
 
@@ -26,8 +23,8 @@ def _chunk_mib(value: str) -> Union[int, Literal["auto"]]:
     return "auto" if value == "auto" else int(value)
 
 
-def main(run_request: LegacyRenderer, *, _single_child: bool = False) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(parser: argparse.ArgumentParser) -> None:
+    parser.description = __doc__
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument(
         "--denoiser",
@@ -45,7 +42,7 @@ def main(run_request: LegacyRenderer, *, _single_child: bool = False) -> None:
     )
     parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--height", type=int, default=512)
-    _add_fc1_option(parser)
+    add_fc1_option(parser)
     parser.add_argument("--unpack", choices=["cuda", "cpu"], default=argparse.SUPPRESS)
     parser.add_argument(
         "--dit-dtype",
@@ -160,7 +157,42 @@ def main(run_request: LegacyRenderer, *, _single_child: bool = False) -> None:
     )
     parser.add_argument("--gpu-margin-mib", type=int)
     parser.add_argument("--pinned-margin-mib", type=int)
-    args = vars(parser.parse_args())
+
+
+def main(
+    renderer: "LegacyRenderer | None" = None, *, _single_child: bool = False
+) -> None:
+    """Parse flag arguments for the isolated single-worker entry."""
+    parser = argparse.ArgumentParser(prog="infeream q4")
+    arguments(parser)
+    _execute(
+        parser.parse_args(),
+        parser,
+        run_request if renderer is None else renderer,
+        _single_child,
+    )
+
+
+def command(namespace: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    _execute(namespace, parser, run_request, False)
+
+
+def _execute(
+    namespace: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    run_request: "LegacyRenderer",
+    _single_child: bool,
+) -> None:
+    from infeream.application.service import (
+        execute_auto,
+        execute_explicit,
+        execute_recommended,
+        execute_selected,
+        legacy_plan,
+        select_measured,
+    )
+
+    args = vars(namespace)
     if (
         "reference_image" not in args
         and args.pop("fc1_precision", None) == "tf32_first_five"
@@ -343,14 +375,3 @@ def main(run_request: LegacyRenderer, *, _single_child: bool = False) -> None:
     print(json.dumps(report, indent=2))
     if not report["rgb_exact"]:
         parser.exit(1, "Generated output differs from the trusted RGB8 reference.\n")
-
-
-def worker_main(*, single_child: bool = False) -> None:
-    """Decode the private subprocess arguments for measured admission."""
-    from infeream.application.service import legacy_request
-
-    main(legacy_request, _single_child=single_child)
-
-
-if __name__ == "__main__":
-    worker_main()
