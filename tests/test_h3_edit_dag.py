@@ -61,10 +61,10 @@ def test_capped_edit_records_admission_and_accepts_witnessed_first_allocation_oo
     monkeypatch, tmp_path
 ):
     from types import SimpleNamespace
-    from infeream.workflows.h3_image import capped_request
 
     from PIL import Image
-    from infeream.workflows.h3_image import edit_conditioning
+
+    from infeream.workflows.h3_image import capped_request, edit_conditioning
 
     Image.new("RGB", (512, 512)).save(tmp_path / "in.png")
     monkeypatch.setattr(
@@ -89,15 +89,15 @@ def test_capped_edit_records_admission_and_accepts_witnessed_first_allocation_oo
     )
     receipt = render_capped(
         fail,
-        dict(
-            pack=tmp_path,
-            diagnostics=None,
-            prompt="edit",
-            width=512,
-            height=512,
-            output=tmp_path / "out.png",
-            reference_image=tmp_path / "in.png",
-        ),
+        {
+            "pack": tmp_path,
+            "diagnostics": None,
+            "prompt": "edit",
+            "width": 512,
+            "height": 512,
+            "output": tmp_path / "out.png",
+            "reference_image": tmp_path / "in.png",
+        },
         512,
     )
     assert receipt["allocator_limit"]["outcome"] == "cuda_oom"

@@ -22,6 +22,8 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {"comfyui", "benchmarks", "research", "scripts", "tests"}
+NODE_ROOT = Path("comfyui/ComfyUI-Infeream")
+NODE_PACKAGE = "comfyui_infeream"
 CONSOLE_SCRIPTS = {"infeream": "infeream.cli:main"}
 RETIRED_MODULES = {
     "infeream/__main__.py",
@@ -141,6 +143,7 @@ UNREACHABLE = {
     },
 }
 HEAVY = {"torch", "triton", "safetensors", "gguf", "transformers", "diffusers"}
+NODE_FORBIDDEN = TOOLS | (HEAVY - {"torch"}) | {"infeream"}
 LOADERS = {
     "importlib.import_module",
     "__import__",
@@ -159,6 +162,8 @@ WORKER_ENTRY = ast.dump(
 
 
 def _role(module: str) -> str:
+    if module.split(".", 1)[0] == NODE_PACKAGE:
+        return "comfyui_node"
     if module == "infeream.planning.allocator_evidence":
         return "allocator_evidence"
     if module in FACADES:
@@ -360,7 +365,15 @@ def _targets(tree: ast.Module, package: str, module: str) -> list[tuple[int, str
         elif isinstance(node, ast.Subscript) and "sys.modules" in _names(
             node.value, aliases
         ):
-            names = [_literal(node.slice) or "!unresolved module lookup"]
+            if (
+                module == NODE_PACKAGE
+                and isinstance(node.slice, ast.Name)
+                and node.slice.id == "__name__"
+            ):
+                # ComfyUI registers this package under the installation path.
+                names = [module]
+            else:
+                names = [_literal(node.slice) or "!unresolved module lookup"]
         elif isinstance(node, ast.Call):
             called = _names(node.func, aliases)
             if called & FILE_LOADERS:
@@ -426,6 +439,7 @@ def first_party_python_files(root: Path) -> list[Path]:
         # Wheel discovery can include ignored modules under the product package.
         # Preserve the dependency check for every product source on disk.
         candidates.update((root / "infeream").rglob("*.py"))
+        candidates.update((root / NODE_ROOT).rglob("*.py"))
         return sorted(path for path in candidates if path.is_file())
     return sorted(
         path
@@ -479,6 +493,21 @@ def violations(root: Path) -> list[str]:
         errors.extend(
             f"{rel}:{line}: {issue}" for line, issue in _relative_imports(tree)
         )
+        if rel.is_relative_to(NODE_ROOT):
+            parts = rel.relative_to(NODE_ROOT).with_suffix("").parts
+            package = ".".join((NODE_PACKAGE, *parts[:-1]))
+            module = package if parts[-1] == "__init__" else f"{package}.{parts[-1]}"
+            for line, _, target in _targets(tree, package, module):
+                if target.startswith("!"):
+                    errors.append(f"{rel}:{line}: {target[1:]}")
+                elif (
+                    target.split(".")[0] in NODE_FORBIDDEN
+                    or target == "torch.cuda"
+                    or target.startswith("torch.cuda.")
+                ):
+                    errors.append(
+                        f"{rel}:{line}: ComfyUI node imports forbidden {target}"
+                    )
         if rel.parts[0] == "infeream" and path.suffix == ".py":
             parts = rel.with_suffix("").parts
             module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)

@@ -27,3 +27,5 @@ git subtree split --prefix=comfyui/ComfyUI-Infeream <full-h3-commit>
 ```
 
 The resulting commit can be used to publish a reproducible export. Apply source changes in this directory. The H3 Python wheel is distributed separately.
+
+For node development, run the lint, format, type and CPU checks in the [H3 contributor instructions](../../AGENTS.md#validation) from the H3 checkout.

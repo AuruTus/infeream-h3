@@ -1,11 +1,10 @@
 """The installed H3 command uses the upstream TOML request lifecycle."""
 
-from importlib.util import find_spec
-
 import json
 import subprocess
 import sys
 from dataclasses import asdict
+from importlib.util import find_spec
 
 import pytest
 from PIL import Image
@@ -13,11 +12,20 @@ from PIL import Image
 from infeream import api, cli
 
 
-def manifest(tmp_path, *, size=512, denoiser="q4", edit=False, precision=None):
+def manifest(
+    tmp_path,
+    *,
+    size=512,
+    height=None,
+    denoiser="q4",
+    edit=False,
+    precision=None,
+    generation_cap=2048,
+):
     config = tmp_path / "case.toml"
     content = (
         'version=1\n[request]\npack="pack"\nprompt="blue"\noutput="out.png"\n'
-        f'denoiser="{denoiser}"\nwidth={size}\nheight={size}\nseed=2026\n'
+        f'denoiser="{denoiser}"\nwidth={size}\nheight={size if height is None else height}\nseed=2026\n'
     )
     if edit:
         content += 'reference_image="reference.png"\n'
@@ -34,7 +42,7 @@ def manifest(tmp_path, *, size=512, denoiser="q4", edit=False, precision=None):
     cap = (
         (5120 if precision == "tf32_first_five" and size == 512 else 6144)
         if edit
-        else 2048
+        else generation_cap
     )
     config.write_text(content + f"[budget]\nallocator_cap_mib={cap}\n")
     return config
@@ -264,3 +272,56 @@ def test_rectangular_plan(tmp_path, capsys, edit, width, height, megapixels, tok
     assert mp["geometry_estimate"]["target_tokens"] == tokens
     assert mp["budget"]["allocator_cap_mib"] == (6144 if edit else 4096)
     assert mp["resolution_selection"]["actual_megapixels"] == width * height / 1_000_000
+
+
+@pytest.mark.parametrize("edit", [False, True])
+@pytest.mark.parametrize(
+    "width,height,valid",
+    [
+        (512, 512, True),
+        (1280, 960, True),
+        (1920, 1440, True),
+        (2048, 2048, True),
+        (3072, 3072, False),
+        (4096, 4096, False),
+        (4096, 1024, True),
+        (4128, 32, False),
+        (1279, 960, False),
+    ],
+)
+def test_exact_geometry_across_request_paths(
+    tmp_path, capsys, width, height, valid, edit
+):
+    config = manifest(
+        tmp_path, size=width, height=height, edit=edit, generation_cap=4096
+    )
+    direct = [
+        "--pack",
+        str(tmp_path / "pack"),
+        "--prompt",
+        "blue",
+        "--width",
+        str(width),
+        "--height",
+        str(height),
+        "--output",
+        str(tmp_path / "out.png"),
+    ]
+    if edit:
+        direct.extend(["--reference-image", str(tmp_path / "reference.png")])
+    request = api.load_config(config)
+    if valid:
+        selected = api.plan(*request).request
+        assert (selected.width, selected.height) == (width, height)
+    else:
+        with pytest.raises(api.RequestError):
+            api.plan(*request)
+    for arguments in (direct, ["--config", str(config)]):
+        if valid:
+            cli.main(["plan", "--json", *arguments])
+            planned = json.loads(capsys.readouterr().out)["request"]
+            assert (planned["width"], planned["height"]) == (width, height)
+        else:
+            with pytest.raises(SystemExit) as rejected:
+                cli.main(["run", *arguments])
+            assert rejected.value.code == api.RequestError.exit_code

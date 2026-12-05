@@ -1,10 +1,14 @@
+import fcntl
 import importlib.util
 import json
 import os
 import shutil
 import sys
+from importlib.abc import MetaPathFinder
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 import torch
@@ -76,8 +80,7 @@ def test_loader_refuses_reserved_package_name_collision(monkeypatch):
 
 
 @pytest.fixture
-def adapter(tmp_path, monkeypatch):
-    package = load_node(NODE, "comfy_infeream_test", monkeypatch)
+def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cli = tmp_path / "fake cli"
     cli.write_text(
         f"#!{sys.executable}\n"
@@ -87,12 +90,22 @@ args = sys.argv[1:]
 with open(os.environ["CALL_LOG"], "a") as log:
     print(json.dumps([os.getcwd(), args]), file=log)
 if os.getenv("TIMEOUT"):
-    time.sleep(20)
+    import fcntl, subprocess
+    with open(os.environ["CALL_LOG"] + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(5)"],
+            pass_fds=(lock.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        time.sleep(20)
 if os.getenv("FAIL") == args[0]:
     print(json.dumps({"error": "insufficient memory"}))
     sys.exit(5)
 if os.getenv("BAD_JSON"):
     print("bad")
+    sys.exit()
+if os.getenv("NON_OBJECT"):
+    print("[]")
     sys.exit()
 if args[0] == "plan":
     print(json.dumps({"request": {"width": 64, "height": 32}}))
@@ -106,7 +119,8 @@ else:
             assert ref.mode == "RGB" and ref.size == (7, 5)
             rgb = ref.getpixel((1, 1))
     size = (32, 32) if os.getenv("BAD_SIZE") else (64, 32)
-    Image.new("RGB", size, rgb).save(arg("--output"))
+    image = Image.new("RGB", size, rgb).convert(os.getenv("PNG_MODE", "RGB"))
+    image.save(arg("--output"), format=os.getenv("IMAGE_FORMAT", "PNG"))
     print(json.dumps({"width": 64, "height": 32, "seed": 123}))
 """
     )
@@ -114,6 +128,11 @@ else:
     monkeypatch.setenv("INFEREAM_H3_CLI", str(cli))
     monkeypatch.setenv("INFEREAM_H3_PACK", str(tmp_path))
     monkeypatch.setenv("CALL_LOG", str(tmp_path / "calls"))
+
+
+@pytest.fixture
+def adapter(fake_cli: None, monkeypatch: pytest.MonkeyPatch) -> Any:
+    package = load_node(NODE, "comfy_infeream_test", monkeypatch)
     return package.NODE_CLASS_MAPPINGS["InfereamH3GenerateEdit"]()
 
 
@@ -171,6 +190,9 @@ def test_round_trip_and_geometry(adapter, mode, edit):
         ("FAIL", "run", "status 5.*insufficient memory"),
         ("BAD_JSON", "1", "invalid JSON"),
         ("BAD_SIZE", "1", "Expected an RGB PNG"),
+        ("PNG_MODE", "RGBA", "Expected an RGB PNG"),
+        ("IMAGE_FORMAT", "BMP", "Expected an RGB PNG"),
+        ("NON_OBJECT", "1", "Expected a JSON object"),
         ("TIMEOUT", "1", "timed out"),
     ],
 )
@@ -178,11 +200,16 @@ def test_failures_cleanup(adapter, monkeypatch, variable, value, message):
     monkeypatch.setenv(variable, value)
     if variable == "TIMEOUT":
         monkeypatch.setenv("INFEREAM_H3_TIMEOUT_SECONDS", "1.0")
-    with pytest.raises(
-        TimeoutError if variable == "TIMEOUT" else RuntimeError, match=message
-    ):
+    error = {"TIMEOUT": TimeoutError, "NON_OBJECT": TypeError}.get(
+        variable, RuntimeError
+    )
+    with pytest.raises(error, match=message):
         render(adapter)
     assert all(not Path(directory).exists() for directory, _ in calls())
+    if variable == "TIMEOUT":
+        # The fake CLI and its worker share this lock. Both must have exited.
+        with Path(os.environ["CALL_LOG"]).with_suffix(".lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_validation_before_cli(adapter):
@@ -197,3 +224,46 @@ def test_runtime_config_requires_absolute_paths(adapter, monkeypatch):
     monkeypatch.setenv("INFEREAM_H3_CLI", "infeream")
     with pytest.raises(ValueError, match="absolute path"):
         render(adapter)
+
+
+@pytest.mark.parametrize(
+    ("image", "message"),
+    [
+        (torch.zeros(1, 8, 8, 4), "one RGB"),
+        (torch.zeros(1, 0, 8, 3), "non-empty floating-point"),
+        (torch.zeros(1, 8, 8, 3, dtype=torch.uint8), "non-empty floating-point"),
+        (torch.full((1, 1, 1, 3), float("nan")), "finite values"),
+        (torch.full((1, 1, 1, 3), 1.1), "finite values"),
+    ],
+)
+def test_invalid_reference_pixels_do_not_start_cli(
+    adapter: Any, image: torch.Tensor, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        render(adapter, reference_image=image)
+    assert not Path(os.environ["CALL_LOG"]).exists()
+
+
+def test_load_and_render_without_host_runtime_import(
+    fake_cli: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[str] = []
+
+    class RejectRuntime(MetaPathFinder):
+        def find_spec(
+            self, fullname: str, path: object = None, target: object = None
+        ) -> ModuleSpec | None:
+            if fullname.split(".")[0] == "infeream":
+                attempts.append(fullname)
+                raise ImportError(f"Unexpected in-process runtime import: {fullname}")
+            return None
+
+    for name in sys.modules.copy():
+        if name.split(".")[0] == "infeream":
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [RejectRuntime(), *sys.meta_path])
+    package = load_node(NODE, "comfy_isolation_test", monkeypatch)
+    render(package.InfereamH3(), reference_image=torch.zeros(1, 5, 7, 3))
+    assert [args[0] for _, args in calls()] == ["plan", "run"]
+    assert not attempts
+    assert not any(name.split(".")[0] == "infeream" for name in sys.modules)

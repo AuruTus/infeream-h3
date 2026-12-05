@@ -14,7 +14,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install build pytest ruff==0.17.6 ty==0.0.107
       - run: python scripts/sync_upstream.py check && python scripts/check_architecture.py
-      - run: ruff check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts && ruff format --check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts
+      - run: ruff check --config pyproject.toml infeream comfyui scripts tests && ruff format --check --config pyproject.toml infeream comfyui scripts tests
       - name: Absolute imports in all first-party Python sources
         shell: bash
         run: |
@@ -24,8 +24,8 @@ jobs:
       - run: python -m build
       - run: python scripts/check_architecture.py --wheel dist/*.whl
       - run: python -m pip install dist/*.whl
-      - run: python -m pytest -q tests/test_comfyui_node.py
-      - run: ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts
+      - run: python -m pytest -q
+      - run: ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py comfyui/ComfyUI-Infeream scripts
       - name: Exercise installed wheel outside checkout
         run: |
           cp -r tests "$RUNNER_TEMP/tests"
@@ -35,3 +35,9 @@ jobs:
           infeream --help
           infeream plan --pack pack --prompt boat --width 1280 --height 960 --output boat.png --json
           infeream plan --pack pack --prompt blue --reference-image boat.png --output edit.png --json
+          printf '%s\n' 'version=1' '[request]' 'pack="pack"' 'prompt="boat"' 'output="oversized.png"' 'width=3072' 'height=3072' > oversized.toml
+          status=0
+          infeream run --config oversized.toml 2> rejection.log || status=$?
+          test "$status" -eq 2
+          grep -F 'pixel budget' rejection.log
+          test ! -e oversized.png

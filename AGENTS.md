@@ -8,7 +8,9 @@ Start with `python scripts/sync_upstream.py check`. `UPSTREAM.lock` records the 
 
 ## Validation
 
-Run `python scripts/check_architecture.py`, `ruff check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts`, `ruff format --check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts`, `ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts` and `CUDA_VISIBLE_DEVICES='' python -m pytest -q`. Follow [the installed-wheel checks](CONTRIBUTING.md). Use Python 3.12, explicit public types and lowercase conventional commit subjects. Keep model files, private paths and research artifacts out of the package. Update user documentation when behavior changes.
+Run `python scripts/check_architecture.py`, `ruff check --config pyproject.toml infeream comfyui scripts tests`, `ruff format --check --config pyproject.toml infeream comfyui scripts tests`, `ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py comfyui/ComfyUI-Infeream scripts` and `CUDA_VISIBLE_DEVICES='' python -m pytest -q`. Follow [the installed-wheel checks](CONTRIBUTING.md). Use Python 3.12, explicit public types and lowercase conventional commit subjects. Keep model files, private paths and research artifacts out of the package. Update user documentation when behavior changes.
+
+Keep ComfyUI inference behind the installed CLI subprocess. The Ty search path maps the host package name to the node source.
 
 ## Import convention
 

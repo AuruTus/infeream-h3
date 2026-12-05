@@ -109,3 +109,58 @@ def test_reviewed_ruff_config_bans_all_relative_imports():
         lint = tomllib.load(stream)["tool"]["ruff"]["lint"]
     assert "TID252" in lint["extend-select"]
     assert lint["flake8-tidy-imports"]["ban-relative-imports"] == "all"
+
+
+@pytest.mark.parametrize(
+    ("code", "diagnostic"),
+    [
+        ("import infeream", "ComfyUI node imports forbidden infeream"),
+        (
+            "from infeream.api import plan",
+            "ComfyUI node imports forbidden infeream.api.plan",
+        ),
+        ("def lazy():\n    import infeream.runtime", "forbidden infeream.runtime"),
+        ("import gguf", "forbidden gguf"),
+        ("from torch.cuda import memory", "forbidden torch.cuda.memory"),
+        ("from .nodes import InfereamH3", "relative import"),
+        (
+            "from importlib import import_module as load\nload('infeream.' + 'workflows')",
+            "forbidden infeream.workflows",
+        ),
+        (
+            "import builtins as b\nb.__import__('infeream.adapters.h3')",
+            "forbidden infeream.adapters.h3",
+        ),
+        (
+            "from importlib import import_module\nimport_module('.config', __package__)",
+            "relative import_module",
+        ),
+        (
+            "from importlib import import_module\nimport_module(unknown)",
+            "unresolved dynamic import",
+        ),
+    ],
+)
+def test_comfyui_node_rejects_in_process_runtime_imports(
+    tmp_path: Path, code: str, diagnostic: str
+) -> None:
+    path = tmp_path / "comfyui/ComfyUI-Infeream/nested/adapter.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(code)
+    assert any(
+        f"{path.relative_to(tmp_path)}:{len(code.splitlines())}:" in finding
+        and diagnostic in finding
+        for finding in violations(tmp_path)
+    )
+
+
+def test_comfyui_node_can_use_host_images_and_invoke_cli(tmp_path: Path) -> None:
+    path = tmp_path / "comfyui/ComfyUI-Infeream/nodes.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "from comfyui_infeream.config import RuntimeConfig\n"
+        "from torch import Tensor\nfrom PIL import Image\nimport numpy\n"
+        "from subprocess import run\nrun(['infeream', '--help'], shell=False)\n"
+        "from importlib import import_module\nimport_module('comfyui_infeream.process')"
+    )
+    assert not violations(tmp_path)
