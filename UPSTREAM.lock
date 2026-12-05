@@ -1,6 +1,6 @@
 {
   "repository": "AuruTus/infeream",
-  "commit": "576555e1cb35786a506077e9e6b1ebf86c2a14e2",
+  "commit": "045fdd4311d4fc16e34e65b22ceb60a08b1dd7a3",
   "roots": [
     "infeream.api",
     "infeream.cli",
@@ -28,7 +28,7 @@
     "infeream/application/config.py": "18548c143b414b265701c08e6f594d1035f58b97b1eaffa383b4036b54119659",
     "infeream/application/contracts.py": "1e4f911fa02474febeefaba17665ab1a08d294ed4205f93a82c931d97adef849",
     "infeream/application/inspection.py": "0734c8f60bd5f82892eb5a404972c2932dccc858fa917ae443b30b2cac6b2bda",
-    "infeream/application/resolution.py": "8d955371f1fceb5f20ef36ee56c02bbeb73b39b50a286d70c2b285cbcfbca19e",
+    "infeream/application/resolution.py": "64f31e073785de915df76478f01052e267f49077c34a09ff4d368be492232afe",
     "infeream/application/service.py": "c7419a1ba65adb65a30b636422971b67b8f9018c6316d5ef92810c77f93d5bd4",
     "infeream/cli/__init__.py": "7085c4ec6f4494b70c5dbf9048e5850b0bdc4f45f8b7a9a463c0b8adcffae3d3",
     "infeream/cli/commands/__init__.py": "83e580c569022f66af909bf6f1e9382d70642381764ecf6ae3d5b83cc4524525",

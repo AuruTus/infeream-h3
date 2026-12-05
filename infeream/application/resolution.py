@@ -3,7 +3,6 @@
 from pathlib import Path
 
 from infeream.adapters.h3.geometry import ResolvedResolution, resolve_resolution
-from infeream.workflows.h3_image.artifacts import _open_edit_reference
 
 
 def select_resolution(
@@ -26,6 +25,8 @@ def select_resolution(
     if reference_image is not None and megapixels is not None:
         if aspect_ratio is not None:
             raise ValueError("Megapixel editing uses the reference aspect ratio")
+        from infeream.workflows.h3_image.artifacts import _open_edit_reference
+
         with _open_edit_reference(reference_image) as image:
             source_width, source_height = image.size
     return resolve_resolution(
