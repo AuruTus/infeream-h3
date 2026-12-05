@@ -1,0 +1,13 @@
+[project]
+name = "comfyui-infeream"
+version = "0.1.0"
+description = "Generate and edit images using an installed Infeream H3 CLI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/AuruTus/infeream-h3"
+
+[tool.comfy]
+DisplayName = "ComfyUI Infeream"

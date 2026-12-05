@@ -1,0 +1,140 @@
+"""ComfyUI IMAGE input and output for one installed Infeream H3 request."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import torch
+from PIL import Image
+
+from .config import RuntimeConfig
+from .process import invoke
+
+
+def _write_reference(image: torch.Tensor, path: Path) -> None:
+    if image.ndim != 4 or image.shape[0] != 1 or image.shape[-1] != 3:
+        raise ValueError("Expected one RGB reference of shape [1, height, width, 3].")
+    if min(image.shape[1:3]) < 1 or not image.is_floating_point():
+        raise ValueError("Expected a non-empty floating-point ComfyUI IMAGE.")
+    rgb = image[0].detach().to(device="cpu", dtype=torch.float32)
+    if not torch.isfinite(rgb).all() or rgb.min() < 0 or rgb.max() > 1:
+        raise ValueError("Reference pixels must be finite values between 0 and 1.")
+    Image.fromarray(rgb.mul(255).round().to(torch.uint8).numpy()).save(path)
+
+
+class InfereamH3:
+    CATEGORY = "image/infeream"
+    FUNCTION = "render"
+    RETURN_TYPES = ("IMAGE", "STRING")
+    RETURN_NAMES = ("image", "runtime_report")
+
+    @classmethod
+    def INPUT_TYPES(cls) -> dict[str, dict[str, tuple]]:
+        return {
+            "required": {
+                "prompt": ("STRING", {"multiline": True}),
+                "seed": (
+                    "INT",
+                    {
+                        "default": 31001,
+                        "min": 0,
+                        "max": 0xFFFFFFFF,
+                        "control_after_generate": True,
+                    },
+                ),
+                "resolution_mode": (["explicit", "megapixels"],),
+                "width": ("INT", {"default": 1280, "min": 32, "step": 32}),
+                "height": ("INT", {"default": 960, "min": 32, "step": 32}),
+                "megapixels": ("FLOAT", {"default": 2.76, "min": 0.001, "step": 0.01}),
+                "aspect_ratio": (
+                    "FLOAT",
+                    {
+                        "default": 1.333333,
+                        "min": 0.001,
+                        "step": 0.01,
+                        "tooltip": "Width / height for megapixel text generation. Editing uses the source image.",
+                    },
+                ),
+                "denoiser": (["q4", "q8"],),
+            },
+            "optional": {
+                "reference_image": ("IMAGE",),
+                "fc1_precision": (
+                    ["fp32_highest", "tf32_first_five"],
+                    {"advanced": True},
+                ),
+                "decoder": (["native", "legacy-v1", "quintic-v1"], {"advanced": True}),
+            },
+        }
+
+    def render(
+        self,
+        prompt: str,
+        seed: int,
+        resolution_mode: str,
+        width: int,
+        height: int,
+        megapixels: float,
+        aspect_ratio: float,
+        denoiser: str,
+        reference_image: torch.Tensor | None = None,
+        fc1_precision: str = "fp32_highest",
+        decoder: str = "native",
+    ) -> tuple[torch.Tensor, str]:
+        config = RuntimeConfig.from_environment()
+        if reference_image is not None and denoiser != "q4":
+            raise ValueError("Reference editing requires the Q4 denoiser.")
+        if resolution_mode == "explicit":
+            geometry = ["--width", str(width), "--height", str(height)]
+        elif resolution_mode == "megapixels":
+            geometry = ["--megapixels", str(megapixels)]
+            if reference_image is None:
+                geometry += ["--aspect-ratio", str(aspect_ratio)]
+        else:
+            raise ValueError(f"Unknown resolution mode: {resolution_mode}")
+        with TemporaryDirectory(prefix="infeream-comfy-") as temporary:
+            work = Path(temporary)
+            output = work / "result.png"
+            args = [
+                "--pack",
+                str(config.pack),
+                f"--prompt={prompt}",
+                "--seed",
+                str(seed),
+                "--output",
+                str(output),
+                "--denoiser",
+                denoiser,
+                "--decoder",
+                decoder,
+                "--fc1-precision",
+                fc1_precision,
+            ]
+            if reference_image is not None:
+                path = work / "reference.png"
+                _write_reference(reference_image, path)
+                args += ["--reference-image", str(path)]
+            selected = invoke(config, ["plan", *args, *geometry], work)
+            request = selected.get("request")
+            if not isinstance(request, dict):
+                raise TypeError("The H3 plan omitted the resolved request.")
+            w, h = request.get("width"), request.get("height")
+            if any(type(dim) is not int or dim <= 0 for dim in (w, h)):
+                raise RuntimeError("The H3 plan returned invalid output dimensions.")
+            report = invoke(
+                config, ["run", *args, "--width", str(w), "--height", str(h)], work
+            )
+            if "resolution_selection" in selected:
+                report["resolution_selection"] = selected["resolution_selection"]
+            with Image.open(output) as result:
+                if (
+                    result.format != "PNG"
+                    or result.mode != "RGB"
+                    or result.size != (w, h)
+                ):
+                    raise RuntimeError(f"Expected an RGB PNG of size {w} × {h}.")
+                pixels = np.array(result, dtype=np.uint8)
+        return torch.from_numpy(pixels).to(torch.float32).div_(255).unsqueeze(
+            0
+        ), json.dumps(report, ensure_ascii=False)
