@@ -54,6 +54,6 @@ def advise_and_render(
 
 
 if __name__ == "__main__":
-    from infeream.q4 import main
+    from infeream.cli.legacy import worker_main
 
-    main(_single_child=True)
+    worker_main(single_child=True)

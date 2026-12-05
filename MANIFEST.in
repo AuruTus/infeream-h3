@@ -2,5 +2,5 @@ include CONTRIBUTING.md AGENTS.md
 recursive-include docs *.md *.svg *.sha256
 recursive-include tests *.py
 include UPSTREAM.lock
-recursive-include examples *.toml
+recursive-include examples *.sh
 recursive-include scripts *.py

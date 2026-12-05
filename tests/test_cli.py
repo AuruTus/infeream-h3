@@ -1,5 +1,7 @@
 """The installed H3 command uses the upstream TOML request lifecycle."""
 
+from importlib.util import find_spec
+
 import json
 import subprocess
 import sys
@@ -157,14 +159,63 @@ def test_release_commands_and_worker_entry(capsys):
     assert exc.value.code == 0
     help_text = capsys.readouterr().out
     assert "{run,plan,inspect}" in help_text
+    for module in (
+        "infeream.q4",
+        "infeream.stream",
+        "infeream.__main__",
+        "infeream.cli.__main__",
+    ):
+        assert find_spec(module) is None
     for command in ("image", "bench", "research"):
         with pytest.raises(SystemExit) as rejected:
             cli.main([command])
         assert rejected.value.code == 2
     result = subprocess.run(
-        [sys.executable, "-m", "infeream.q4", "--help"],
+        [sys.executable, "-m", "infeream.cli.legacy", "--help"],
         capture_output=True,
         check=True,
         text=True,
     )
     assert "--allocator-cap-mib" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "size,edit,precision",
+    [
+        (512, False, None),
+        (512, True, None),
+        (512, True, "tf32_first_five"),
+        (1024, True, None),
+        (2048, True, "tf32_first_five"),
+    ],
+)
+def test_direct_flags_match_manifest(tmp_path, capsys, size, edit, precision):
+    config = manifest(tmp_path, size=size, edit=edit, precision=precision)
+    direct = [
+        "plan",
+        "--pack",
+        str(tmp_path / "pack"),
+        "--prompt",
+        "blue",
+        "--output",
+        str(tmp_path / "out.png"),
+        "--size",
+        str(size),
+        "--json",
+    ]
+    if edit:
+        direct += ["--reference-image", str(tmp_path / "reference.png")]
+    if precision:
+        direct += ["--fc1-precision", precision]
+    cli.main(direct)
+    receipt = json.loads(capsys.readouterr().out)
+    cli.main(["plan", "--config", str(config), "--json"])
+    manifest_receipt = json.loads(capsys.readouterr().out)
+    for key in ("request", "selected_policy", "budget", "assessment"):
+        assert receipt[key] == manifest_receipt[key]
+
+
+def test_manifest_cannot_discard_direct_flags(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["plan", "--config", str(manifest(tmp_path)), "--prompt", "ignored"])
+    assert exc.value.code == 2

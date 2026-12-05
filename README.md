@@ -12,15 +12,16 @@ Generate 512 × 512 images with a Q4 or Q8 denoiser. Q4 editing accepts one 512 
 
 Use Python 3.12 with CUDA-enabled PyTorch in a dedicated environment. Install this distribution alone: the upstream core distribution also owns the `infeream` namespace. The community wheel includes its pinned runtime. Prepare the local model files using the [asset guide](docs/assets.md).
 
-Install the wheel or run `python -m pip install .`. Copy the [generation](examples/generate.toml) and [editing](examples/edit.toml) manifests into your working directory and set `request.pack` in each to your local pack. Output and reference paths are relative to the manifest.
+Install with `python -m pip install .` and set `PACK` to your local model directory. Generate a 512² image, then use it as the reference for an edit:
 
 ```bash
+export PACK=/path/to/h3-pack
 export PYTORCH_ALLOC_CONF=expandable_segments:True
-infeream plan --config generate.toml --json
-infeream run --config generate.toml --json
-infeream run --config edit.toml --json
+
+infeream run --pack "$PACK" --prompt "A small red boat on a quiet lake." --seed 31001 --output boat.png
+infeream run --pack "$PACK" --reference-image boat.png --prompt "Make this a black-and-white photograph." --size 1024 --output monochrome.png
 ```
 
-Generation writes `boat.png`, which the edit uses as its 512² RGB reference. Select `request.denoiser = "q8"` for Q8 generation. Use `infeream inspect --pack /path/to/h3-pack` to inspect pack identity. The release CLI provides the upstream `plan`, `run` and `inspect` commands. Existing flag-based image commands migrate to the TOML manifests above.
+Use `plan` with the same arguments to check a request on CPU. Add `--json` for a machine-readable report. TOML manifests remain supported through `--config`. [Shell examples](examples/)
 
 [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Notices](NOTICE)

@@ -13,9 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Entry points reachable externally, including python -m and the isolated edit worker.
 ROOTS = (
     "infeream.api",
-    "infeream.__main__",
-    "infeream.cli.__main__",
-    "infeream.q4",
+    "infeream.cli",
     "infeream.pipeline",
     "infeream.scheduling",
     "infeream.workflows.h3_image.edit_worker",

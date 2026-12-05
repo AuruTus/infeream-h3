@@ -26,4 +26,4 @@ jobs:
           cd "$RUNNER_TEMP"
           python -m pytest -q tests --ignore=tests/test_upstream_snapshot.py
           infeream --help
-          infeream plan --config "$GITHUB_WORKSPACE/examples/edit.toml" --json
+          infeream plan --pack pack --prompt blue --reference-image boat.png --output edit.png --json

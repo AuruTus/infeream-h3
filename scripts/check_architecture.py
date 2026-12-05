@@ -137,7 +137,7 @@ LOADERS = {
 WORKER = "infeream.workflows.h3_image.single_worker"
 WORKER_ENTRY = ast.dump(
     ast.parse(
-        'if __name__ == "__main__":\n from infeream.q4 import main\n main(_single_child=True)'
+        'if __name__ == "__main__":\n from infeream.cli.legacy import worker_main\n worker_main(single_child=True)'
     ).body[0]
 )
 
