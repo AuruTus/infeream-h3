@@ -19,7 +19,14 @@ For editing, supply one RGB image up to 16,777,216 source pixels and a separate 
 
 ## Installed-wheel qualification
 
-Rectangular targets have CPU geometry and planning coverage. GPU qualification requires a completed run at the exact target and task.
+The installed H3 CLI built from `7844457c14b6b93366e6c836dc30554d3a628f28` published RGB PNGs at both rectangular sizes on an 8 GiB RTX 4060 Ti. All four requests completed with zero allocator retries and zero OOMs.
+
+| Q4 request | Peak reserved at 1280 × 960 | Peak reserved at 1920 × 1440 | Allocator ceiling |
+|---|---:|---:|---:|
+| Text-to-image, red boat, seed 31001 | 1644 MiB | 1672 MiB | 4096 MiB |
+| Exact FP32 edit, blue teapot, seed 2026 | 2262 MiB | 2570 MiB | 6144 MiB |
+
+The edits used one 768 × 576 RGB reference, preprocessed to 1024 × 768. Rectangular Q8 generation has planning coverage. Its trained GPU qualification remains open.
 
 On an RTX 4060 Ti (8 GiB), the wheel built from `8dd74eaa` reproduced the archived decoded RGB hashes for all ten trained requests: Q4 and Q8 text generation, both 512² boat edit decoders, and exact and five-step teapot edits at 512², 1024² and 2048². All ten completed with zero allocator retries and zero OOMs. The teapot edits peaked at 2112, 2338 and 3030 MiB reserved respectively, identical across the two precision policies. Qualification covers these fixtures. Quality on other inputs and repeatable end-to-end speedup remain open.
 
