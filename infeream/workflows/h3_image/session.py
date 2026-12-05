@@ -558,7 +558,7 @@ class Q4ImageSession:
             def load_and_decode() -> torch.Tensor:
                 codec = load_image_decoder(image_dir, cuda, preallocate_tiles=True)
                 if edit_decoder == "quintic-v1":
-                    from infeream_h3.edit_decoder import decode_edit_quintic_v1
+                    from infeream.workflows.h3_image.edit_decoder import decode_edit_quintic_v1
 
                     return decode_edit_quintic_v1(codec, latents)
                 raw = decode_raw_image_latents(codec, latents)

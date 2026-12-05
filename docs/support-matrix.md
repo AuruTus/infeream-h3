@@ -9,9 +9,9 @@ Use Python 3.12 on Linux or WSL with CUDA-enabled PyTorch. The upstream edit mea
 | Q4 edit, experimental five-step FC1 | 512² | FP32 | 5120 MiB |
 | Q4 edit, exact or experimental | 1024² or 2048² | FP32 | 6144 MiB |
 
-For editing, supply one 512 × 512 RGB reference and a separate PNG output. Select a larger square target with `--size 1024` or `--size 2048`. The native decoder retains the community `legacy-v1` behavior. The alternate `--edit-decoder quintic-v1` is limited to 512² exact edits.
+For editing, supply one 512 × 512 RGB reference and a separate PNG output. Select a larger square target by setting both `request.width` and `request.height` to 1024 or 2048. The native decoder retains the community `legacy-v1` behavior. The alternate `policy.decoder = "quintic-v1"` is limited to 512² exact edits.
 
-`--fc1-precision tf32_first_five` changes only the gate/value projection in solver steps 1–5. Step 6 uses exact FP32. Larger targets and the experimental policy require the full profile cap, one dense slot and 256-row FFN chunks. The CLI selects these settings.
+`--fc1-precision tf32_first_five` changes only the gate/value projection in solver steps 1–5. Step 6 uses exact FP32. Larger targets and the experimental policy require the full profile cap, one dense slot and 256-row FFN chunks. Use the edit manifest in the quickstart and select the cap shown above.
 
 ## Installed-wheel qualification
 

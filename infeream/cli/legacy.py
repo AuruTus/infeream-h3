@@ -343,9 +343,3 @@ def main(run_request: LegacyRenderer, *, _single_child: bool = False) -> None:
     print(json.dumps(report, indent=2))
     if not report["rgb_exact"]:
         parser.exit(1, "Generated output differs from the trusted RGB8 reference.\n")
-
-
-if __name__ == "__main__":
-    from infeream.application.service import legacy_request
-
-    main(legacy_request)

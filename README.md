@@ -12,23 +12,15 @@ Generate 512 × 512 images with a Q4 or Q8 denoiser. Q4 editing accepts one 512 
 
 Use Python 3.12 with CUDA-enabled PyTorch in a dedicated environment. Install this distribution alone: the upstream core distribution also owns the `infeream` namespace. The community wheel includes its pinned runtime. Prepare the local model files using the [asset guide](docs/assets.md).
 
-```bash
-python -m pip install .
-export PACK=/path/to/h3-pack
-
-infeream-h3 image --pack "$PACK" --output boat.png \
-  --prompt 'A small red boat on a quiet lake.' --seed 31001
-```
-
-Q4 is the default. For text-to-image with the Q8 denoiser, add `--denoiser q8` and include that denoiser in your pack.
-
-To edit the generated image, pass it as a 512 × 512 RGB reference and choose a new output path.
+Install the wheel or run `python -m pip install .`. Copy the [generation](examples/generate.toml) and [editing](examples/edit.toml) manifests into your working directory and set `request.pack` in each to your local pack. Output and reference paths are relative to the manifest.
 
 ```bash
-infeream-h3 image --pack "$PACK" --reference-image boat.png --output monochrome.png \
-  --prompt 'Make this a black-and-white photograph.' --seed 2026
+export PYTORCH_ALLOC_CONF=expandable_segments:True
+infeream plan --config generate.toml --json
+infeream run --config generate.toml --json
+infeream run --config edit.toml --json
 ```
 
-Editing defaults to `legacy-v1`. Use `--edit-decoder quintic-v1` to opt in to the alternate tile decoder. Each successful command writes a PNG and prints a JSON report. Run `infeream-h3 image --help` for all options.
+Generation writes `boat.png`, which the edit uses as its 512² RGB reference. Select `request.denoiser = "q8"` for Q8 generation. Use `infeream inspect --pack /path/to/h3-pack` to inspect pack identity. The release CLI provides the upstream `plan`, `run` and `inspect` commands. Existing flag-based image commands migrate to the TOML manifests above.
 
 [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Notices](NOTICE)

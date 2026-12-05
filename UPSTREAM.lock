@@ -10,10 +10,6 @@
     "infeream.scheduling",
     "infeream.workflows.h3_image.edit_worker"
   ],
-  "patches": {
-    "patches/community-cli.patch": "5438a6ac038fce9a309510e22b8cee8ef159e8f93acf08ceb6ab5d8157928f79",
-    "patches/quintic-v1.patch": "5c5cfd381489fa2e47ed820fe46e41ec538227756e7bd48454c7e7d4e3b16ba4"
-  },
   "files": {
     "infeream/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "infeream/__main__.py": "74617962dce08ed02e6b62694cae793a2993aa0c62c9dad34acc694c6516db6b",
@@ -30,7 +26,6 @@
     "infeream/adapters/h3/vision_weights.py": "a001502918921c6da7ab68c8065e967acea46a7227f9c037a9638f76169b3f73",
     "infeream/allocator_evidence.py": "feda490407292efdfa17826cb92d2e62e09a6fb3f8c2dade5acefb2a6d869948",
     "infeream/api/__init__.py": "4775dd11c27a4dae928b898229f0a5465a7e7c5bd499a9a60396a184f895b6ce",
-    "infeream/api/benchmark.py": "226966fd89aed79bcfd81468f89a9e1eeb8c0701294e81a4bf729eeb6e741c4c",
     "infeream/application/__init__.py": "09c05dde103346be717be91b510122e821b45e6cfd51e05aa97f46e840c77933",
     "infeream/application/config.py": "18548c143b414b265701c08e6f594d1035f58b97b1eaffa383b4036b54119659",
     "infeream/application/contracts.py": "03763ec5a9f6d0ece27dea167450a53ab9e41f9d6e0be9a9e8089edfe162bb3e",
@@ -38,7 +33,6 @@
     "infeream/application/service.py": "10b129dc08c49d66f0ae710962c0c2fe87734c6039467ff1ce59dd0e7ebc5785",
     "infeream/cli/__init__.py": "da404130983ff50cdb04c37833694dab59cbd9b53ccfb2d6d6ba7760498df2ce",
     "infeream/cli/__main__.py": "e418cdbb27adf0063e3cec28179ac6b7bdb6ac743bb49d157f450551fcf38be2",
-    "infeream/cli/benchmark.py": "0c4835ee1787997f650120390886e6d97e96932cbb9222cfd73c8a41494cf809",
     "infeream/cli/legacy.py": "0c58f974c6c33593506ec8e38fe207409a555dccb6b16b0462077b50efa64315",
     "infeream/graph/__init__.py": "add6742a01f171f9f87ee1ec9b2b1c430a6eaf8a4ad44fcec5549cf7e1bb25d4",
     "infeream/graph/model.py": "5ece818f16ec757da8ee33798a77dac61f61ee949d45034da3dcd53bf3f7f001",
@@ -115,14 +109,13 @@
     "infeream/workflows/image_decoder.py": "a3936c3838066d4c01dd208e28ed07fba16a2134083e70e45ec86e18319f7538",
     "infeream/workflows/stream_image.py": "fbe6d77e89a62a4a4d6cca452a229692cb73f9bce694929dec961a302cfe59dd"
   },
-  "patched_files": {
+  "deviations": {
     "infeream/application/service.py": "843476528d06d7bf3128d8623f56d53dbbba3315c966dacf7853df4bb12e67ae",
-    "infeream/cli/__init__.py": "1c9653819839c45505c49cd5d88283a9bf3fcee25725e52c7cb994289a99d497",
-    "infeream/cli/legacy.py": "6d853d22df64d8fee7aa846d7769d1e8383ad7cfd2aa2eb07dfa0b958949a058",
-    "infeream/q4.py": "359425d6a0163791c22d9fb066a75367e7f154aefaa62d7775149db29c66cf60",
-    "infeream/workflows/h3_image/capped_request.py": "b1783bea4b76e29ab0f8fe7941b86ce8d623aa47a634a7331a1402cf8e87b16b",
-    "infeream/workflows/h3_image/recommended.py": "cb507b66be4c1bda6fc54a02f4e1a2f1fa957d6a67effdcedce88ce59e58ba6a",
+    "infeream/cli/__init__.py": "b9801c46172a1098a13d88a4205f437fdf3b913f3173b88c7e7e3a29ab0dddf9",
     "infeream/workflows/h3_image/request.py": "f543be2dcf8e0d2acd6a6ccf2ad2967533b52d72c38f9b4e7a0be2a35b7881de",
-    "infeream/workflows/h3_image/session.py": "e0a56288dd4855c88174ad01d187d06b1c1838c17999a369799ffaf655a7116b"
+    "infeream/workflows/h3_image/session.py": "e9b104367aa7ffa84083b439a9aadcaae1d59459357e55960ebe81128589cc1f"
+  },
+  "additions": {
+    "infeream/workflows/h3_image/edit_decoder.py": "cb1e80cb87aa89fdbc448a8e94dea36988e19f8d51165a86cb615e26c05319dd"
   }
 }

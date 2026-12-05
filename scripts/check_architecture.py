@@ -383,20 +383,6 @@ def violations(root: Path) -> list[str]:
         parts = path.relative_to(root).with_suffix("").parts
         modules[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = path
     errors = []
-    # The community adapter translates product flags; only the API executes requests.
-    adapter = root / "infeream_h3" / "cli.py"
-    tree = ast.parse(adapter.read_bytes())
-    for line, _, target in _targets(tree, "infeream_h3", "infeream_h3.cli"):
-        if target.startswith("infeream.") and not (
-            target == "infeream.api"
-            or target.startswith(
-                ("infeream.api.", "infeream.workflows.h3_image.edit_policy.")
-            )
-            or target == "infeream.workflows.h3_image.edit_policy"
-        ):
-            errors.append(
-                f"{adapter.name}:{line}: community CLI bypasses application API: {target}"
-            )
     graph: dict[str, set[str]] = defaultdict(set)
     layers: dict[str, set[str]] = defaultdict(set)
     for module, path in modules.items():

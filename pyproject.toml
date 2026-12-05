@@ -19,11 +19,10 @@ test = ["pytest>=8.3,<10"]
 dev = ["ruff==0.17.6", "ty==0.0.107", "build"]
 
 [project.scripts]
-infeream-h3 = "infeream_h3.cli:main"
-infeream-q4 = "infeream_h3.cli:q4_main"
+infeream = "infeream.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["infeream", "infeream.*", "infeream_h3", "infeream_h3.*"]
+include = ["infeream", "infeream.*"]
 namespaces = false
 
 [tool.pytest.ini_options]
@@ -35,4 +34,3 @@ ignore = ["UP007", "UP045"]
 
 [tool.setuptools.data-files]
 "share/infeream-h3" = ["UPSTREAM.lock"]
-"share/infeream-h3/patches" = ["patches/*.patch"]

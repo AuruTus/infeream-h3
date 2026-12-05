@@ -7,7 +7,7 @@ python -m pip install '.[test,dev]'
 CUDA_VISIBLE_DEVICES='' python -m pytest -q
 ```
 
-For a packaging change, build both archives in a clean checkout. Install the wheel in a second virtual environment, change to a directory outside the checkout, and run `infeream-h3 image --help`. With an authorized pack and a supported GPU, run the supported README examples sequentially. Record the source revision, wheel digest, device, actual allocator ceiling, seed and decoded RGB digest for each trained test. [Model assets](docs/assets.md)
+For a packaging change, build both archives in a clean checkout. Install the wheel in a second virtual environment, change to a directory outside the checkout, and run `infeream --help`. With an authorized pack and a supported GPU, run the supported README examples sequentially. Record the source revision, wheel digest, device, actual allocator ceiling, seed and decoded RGB digest for each trained test. [Model assets](docs/assets.md)
 
 Keep changes focused on one public behavior. Add a regression test when correcting argument validation, resource ownership or image publication. Updates to numerical operators need an independent comparison with the same trained inputs. Document intentional changes to decoded pixels before replacing a golden digest.
 

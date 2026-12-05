@@ -22,7 +22,7 @@ from infeream.workflows.h3_image.artifacts import (
 )
 
 
-def _worker(options: dict, reports=(), *, module="infeream.cli.legacy", expandable=False):
+def _worker(options: dict, reports=(), *, module="infeream.q4", expandable=False):
     # Keep a source checkout or --target wheel ahead of any other installation
     # and suppress Python's implicit import from the caller's working directory.
     package_root = Path(__file__).resolve().parents[3]

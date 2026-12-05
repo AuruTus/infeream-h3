@@ -1,265 +1,170 @@
+"""The installed H3 command uses the upstream TOML request lifecycle."""
+
 import json
+import subprocess
 import sys
+from dataclasses import asdict
 
 import pytest
 from PIL import Image
 
-from infeream.api import RunResult
-from infeream.q4 import main, render
-from infeream_h3 import cli
+from infeream import api, cli
 
 
-def test_invalid_reference_preserves_existing_image(tmp_path):
-    source, output = tmp_path / "reference.png", tmp_path / "out.png"
-    Image.new("L", (512, 512)).save(source)
-    output.write_bytes(b"previous")
-    with pytest.raises(ValueError, match="512-square RGB"):
-        render(tmp_path, "edit", output, reference_image=source)
-    assert output.read_bytes() == b"previous"
-
-
-def test_cli_receipt(monkeypatch, capsys):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["infeream-q4", "--pack", "weights", "--output", "out.png", "--prompt", "lake"],
+def manifest(tmp_path, *, size=512, denoiser="q4", edit=False, precision=None):
+    config = tmp_path / "case.toml"
+    content = (
+        'version=1\n[request]\npack="pack"\nprompt="blue"\noutput="out.png"\n'
+        f'denoiser="{denoiser}"\nwidth={size}\nheight={size}\nseed=2026\n'
     )
-    monkeypatch.setattr(
-        cli,
-        "execute",
-        lambda selected: RunResult(
-            0, '{"allocator_limit": {"outcome": "completed"}}', selected
-        ),
+    if edit:
+        content += 'reference_image="reference.png"\n'
+    content += "[policy]\n"
+    if edit:
+        content += "block_row_chunk=256\n"
+    else:
+        content += (
+            'dit_dtype="bf16"\nblock_row_chunk=512\nattention_query_rows=4096\n'
+            'dit_partition="attention-ffn"\nqwen_placement="projection"\n'
+        )
+    if precision:
+        content += f'fc1_precision="{precision}"\n'
+    cap = (
+        (5120 if precision == "tf32_first_five" and size == 512 else 6144)
+        if edit
+        else 2048
     )
-    main()
-    assert (
-        json.loads(capsys.readouterr().out)["allocator_limit"]["outcome"] == "completed"
+    config.write_text(content + f"[budget]\nallocator_cap_mib={cap}\n")
+    return config
+
+
+@pytest.mark.parametrize("size", [512, 1024, 2048])
+@pytest.mark.parametrize("precision", [None, "tf32_first_five"])
+def test_edit_plan_matches_api(tmp_path, capsys, size, precision):
+    config = manifest(tmp_path, size=size, edit=True, precision=precision)
+    expected = api.plan(*api.load_config(config))
+    cli.main(["plan", "--config", str(config), "--json"])
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["request"] == json.loads(
+        json.dumps(asdict(expected.request), default=str)
     )
-
-
-def test_reject_unsupported_profile(monkeypatch):
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "infeream-q4",
-            "--pack",
-            "weights",
-            "--output",
-            "out.png",
-            "--prompt",
-            "lake",
-            "--width",
-            "1024",
-        ],
+    assert receipt["selected_policy"] == json.loads(
+        json.dumps(asdict(expected.selected_policy))
     )
-    with pytest.raises(SystemExit) as exc:
-        main()
-    assert exc.value.code == 2
+    assert receipt["selected_policy"]["fc1_precision"] == (precision or "fp32_highest")
+    assert receipt["selected_policy"]["dit_slots"] == 1
+    assert receipt["selected_policy"]["block_row_chunk"] == 256
+    assert receipt["budget"]["allocator_cap_mib"] == expected.budget.allocator_cap_mib
+    assert receipt["assessment"]["admission"] == "runtime_check_pending"
 
 
-def test_repeated_reference_is_refused_before_device_access(
-    tmp_path, monkeypatch, capsys
-):
-    output = tmp_path / "out.png"
-    output.write_bytes(b"previous")
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "infeream-q4",
-            "--pack",
-            "absent",
-            "--output",
-            str(output),
-            "--prompt",
-            "lake",
-            "--reference-image",
-            "one.png",
-            "--reference-image",
-            "two.png",
-        ],
-    )
-    with pytest.raises(SystemExit) as exc:
-        main()
-    assert exc.value.code == 2 and "exactly one" in capsys.readouterr().err
-    assert output.read_bytes() == b"previous"
+@pytest.mark.parametrize("denoiser", ["q4", "q8"])
+def test_text_run_uses_public_execute(tmp_path, monkeypatch, capsys, denoiser):
+    config = manifest(tmp_path, denoiser=denoiser)
+    expected = api.plan(*api.load_config(config))
 
-
-@pytest.mark.parametrize(
-    "selection,expected", [([], "q4"), (["--denoiser", "q8"], "q8")]
-)
-def test_family_image_selects_denoiser(monkeypatch, capsys, selection, expected):
-
-    def observe(selected):
+    def capture(selected):
+        assert selected == expected
+        assert selected.request.denoiser == denoiser
+        assert selected.selected_policy.dit_partition == "attention-ffn"
+        assert selected.selected_policy.attention_query_rows == 4096
         assert selected.budget.allocator_cap_mib == 2048
-        policy = selected.selected_policy
-        assert policy.dit_dtype == "bf16" and policy.dit_partition == "attention-ffn"
-        assert policy.block_row_chunk == 512 and policy.attention_query_rows == 4096
-        assert policy.qwen_placement == "projection"
-        return RunResult(
-            0, json.dumps({"denoiser": selected.request.denoiser}), selected
-        )
+        return api.RunResult(0, '{"allocator_limit":{"outcome":"completed"}}', selected)
 
-    monkeypatch.setattr(cli, "execute", observe)
+    monkeypatch.setattr(api, "execute", capture)
+    cli.main(["run", "--config", str(config), "--json"])
+    assert json.loads(capsys.readouterr().out) == {
+        "allocator_limit": {"outcome": "completed"}
+    }
+
+
+@pytest.mark.parametrize("code", [1, 3, 4])
+def test_worker_exit_and_receipt_preserved(tmp_path, monkeypatch, capsys, code):
+    config = manifest(tmp_path)
+    receipt = {"error": "fixture failure", "allocator_limit": None}
     monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "infeream-h3",
-            "image",
-            "--pack",
-            "pack",
-            "--output",
-            "out.png",
-            "--prompt",
-            "lake",
-            *selection,
-        ],
+        api,
+        "execute",
+        lambda selected: api.RunResult(code, json.dumps(receipt), selected),
     )
-    cli.main()
-    assert json.loads(capsys.readouterr().out)["denoiser"] == expected
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["run", "--config", str(config), "--json"])
+    assert exc.value.code == code
+    assert json.loads(capsys.readouterr().out) == receipt
 
 
-def test_q8_edit_preserves_previous_output(tmp_path):
+@pytest.mark.parametrize("size,denoiser", [(768, "q4"), (512, "q8")])
+def test_invalid_edit_is_refused_before_execute(tmp_path, monkeypatch, size, denoiser):
+    config = manifest(tmp_path, size=size, edit=True, denoiser=denoiser)
     output = tmp_path / "out.png"
     output.write_bytes(b"previous")
-    with pytest.raises(ValueError, match="explicit capped Q4"):
-        render(
-            tmp_path,
-            "edit",
-            output,
-            reference_image=tmp_path / "input.png",
-            denoiser="q8",
-        )
+    monkeypatch.setattr(api, "execute", lambda _: pytest.fail("invalid edit admitted"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["run", "--config", str(config)])
+    assert exc.value.code == 2
+    assert output.read_bytes() == b"previous"
+
+
+def test_invalid_reference_preserves_output(tmp_path):
+    config = manifest(tmp_path, edit=True)
+    Image.new("L", (512, 512)).save(tmp_path / "reference.png")
+    output = tmp_path / "out.png"
+    output.write_bytes(b"previous")
+    with pytest.raises(api.RequestError, match="512-square RGB"):
+        api.execute(api.plan(*api.load_config(config)))
     assert output.read_bytes() == b"previous"
 
 
 @pytest.mark.parametrize("denoiser", ["q4", "q8"])
 def test_missing_pack_reports_selected_asset_before_cuda(
-    denoiser, tmp_path, monkeypatch, capsys
+    tmp_path, capsys, monkeypatch, denoiser
 ):
     from infeream.adapters.h3.assets import denoiser_filename
     from infeream.runtime.cuda_allocator import NativeAllocatorLimit
 
-    output = tmp_path / "out.png"
-    output.write_bytes(b"previous")
+    config = manifest(tmp_path, denoiser=denoiser)
     monkeypatch.setattr(
-        NativeAllocatorLimit, "install", lambda *_: pytest.fail("CUDA setup attempted")
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "infeream-h3",
-            "image",
-            "--denoiser",
-            denoiser,
-            "--pack",
-            str(tmp_path / "missing"),
-            "--prompt",
-            "lake",
-            "--output",
-            str(output),
-        ],
+        NativeAllocatorLimit, "install", lambda *_: pytest.fail("CUDA initialized")
     )
     with pytest.raises(SystemExit) as exc:
-        cli.main()
-    captured = capsys.readouterr()
-    assert exc.value.code == 2 and captured.out == ""
-    assert denoiser_filename(denoiser) in captured.err
-    assert output.read_bytes() == b"previous"
+        cli.main(["run", "--config", str(config)])
+    assert exc.value.code == api.AssetError.exit_code
+    assert denoiser_filename(denoiser) in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("size", [512, 1024, 2048])
-@pytest.mark.parametrize("precision", ["fp32_highest", "tf32_first_five"])
-def test_edit_profile_uses_public_plan(tmp_path, monkeypatch, size, precision):
-    plans = []
-
-    def capture(selected):
-        plans.append(selected)
-        return RunResult(0, "{}", selected)
-
-    monkeypatch.setattr(cli, "execute", capture)
-    cli.main(
-        [
-            "image",
-            "--prompt",
-            "blue",
-            "--pack",
-            str(tmp_path),
-            "--output",
-            str(tmp_path / "blue.png"),
-            "--reference-image",
-            str(tmp_path / "source.png"),
-            "--size",
-            str(size),
-            "--fc1-precision",
-            precision,
-        ]
+def test_static_commands_leave_torch_unloaded(tmp_path):
+    config = manifest(tmp_path, edit=True, size=2048)
+    program = (
+        "import sys; from infeream.cli import main; "
+        "main(['plan','--config',sys.argv[1],'--json','--fc1-precision','tf32_first_five']); "
+        "assert 'torch' not in sys.modules"
     )
-    (selected,) = plans
-    assert selected.request.width == selected.request.height == size
-    assert selected.budget.allocator_cap_mib == (
-        5120 if size == 512 and precision == "tf32_first_five" else 6144
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(config)],
+        capture_output=True,
+        check=True,
+        text=True,
     )
-    policy = selected.selected_policy
-    assert policy.dit_dtype == "fp32" and policy.fc1_precision == precision
-    assert policy.dit_slots == 1 and policy.block_row_chunk == 256
-    assert policy.dit_partition == "block" and policy.attention_query_rows == 0
+    assert (
+        json.loads(result.stdout)["selected_policy"]["fc1_precision"]
+        == "tf32_first_five"
+    )
 
 
-@pytest.mark.parametrize("code", [1, 3, 4])
-def test_worker_exit_code_and_raw_receipt(monkeypatch, capsys, code):
-    receipt = {"error": "test failure", "allocator_limit": None}
-    monkeypatch.setattr(
-        cli, "execute", lambda selected: RunResult(code, json.dumps(receipt), selected)
-    )
+def test_release_commands_and_worker_entry(capsys):
     with pytest.raises(SystemExit) as exc:
-        cli.q4_main(["--pack", "pack", "--prompt", "boat", "--output", "out.png"])
-    assert exc.value.code == code
-    assert json.loads(capsys.readouterr().out) == receipt
-
-
-def test_config_plan_is_static_in_fresh_process(tmp_path):
-    import subprocess
-
-    manifest = tmp_path / "request.toml"
-    manifest.write_text(
-        'version=1\n[request]\npack="absent"\nprompt="edit"\noutput="result.png"\n'
-        'reference_image="teapot.png"\nwidth=2048\nheight=2048\n'
-        "[policy]\nblock_row_chunk=256\n[budget]\nallocator_cap_mib=6144\n"
-    )
-    command = (
-        "import sys; from infeream_h3.cli import main; "
-        "main(['plan','--config',sys.argv[1]]); assert 'torch' not in sys.modules"
-    )
-    completed = subprocess.run(
-        [sys.executable, "-c", command, str(manifest)],
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "{run,plan,inspect}" in help_text
+    for command in ("image", "bench", "research"):
+        with pytest.raises(SystemExit) as rejected:
+            cli.main([command])
+        assert rejected.value.code == 2
+    result = subprocess.run(
+        [sys.executable, "-m", "infeream.q4", "--help"],
+        capture_output=True,
         check=True,
         text=True,
-        capture_output=True,
     )
-    report = json.loads(completed.stdout)
-    assert report["request"]["output"] == str(tmp_path / "result.png")
-    assert report["selected_policy"]["fc1_precision"] == "fp32_highest"
-
-
-def test_q4_python_exports_use_the_community_profile():
-    from infeream.cli import render as family_render
-    from infeream.q4 import render as q4_render
-
-    assert family_render is q4_render is cli.render
-
-
-def test_private_worker_module_still_accepts_runtime_flags():
-    import subprocess
-
-    proc = subprocess.run(
-        [sys.executable, "-m", "infeream.cli.legacy", "--help"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert "--allocator-cap-mib" in proc.stdout
+    assert "--allocator-cap-mib" in result.stdout

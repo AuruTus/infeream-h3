@@ -1,6 +1,5 @@
 """Render one explicit CLI request under a process-local native CUDA allocator limit."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -89,18 +88,11 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
 
 def _render_identity(arguments):
     pack = Path(arguments["pack"]).resolve()
-    identity = {
+    return {
         "pack_path": str(pack),
         "pack_stat_sha256": local_pack_identity(pack, arguments.get("denoiser", "q4")),
         "runtime_sha256": runtime_digest(),
     }
-    if arguments.get("edit_decoder") == "quintic-v1":
-        from infeream_h3 import edit_decoder
-
-        identity["edit_decoder_sha256"] = hashlib.sha256(
-            Path(edit_decoder.__file__).read_bytes()
-        ).hexdigest()
-    return identity
 
 
 def capped_render_status(report: dict) -> int:

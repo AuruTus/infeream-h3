@@ -3,13 +3,68 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import torch
 from PIL import Image
+
+
+def _installed_run(image, pack, prompt, seed, denoiser, cap, decoder):
+    edit = decoder is not None
+    manifest = image.with_suffix(".toml")
+    settings = [
+        "version=1",
+        "[request]",
+        f"pack={json.dumps(str(Path(pack).resolve()))}",
+        f"output={json.dumps(str(image))}",
+        f"prompt={json.dumps(prompt)}",
+        f"seed={seed}",
+        f"denoiser={json.dumps(denoiser)}",
+        "width=512",
+        "height=512",
+    ]
+    if edit:
+        settings.append(f"reference_image={json.dumps(str(image.parent / '0.png'))}")
+    settings += [
+        "[policy]",
+        'device="cuda"',
+        'execution="dag"',
+        'unpack="cuda"',
+        'qwen_placement="projection"',
+        'dit_dtype="fp32"' if edit else 'dit_dtype="bf16"',
+        'dit_partition="block"' if edit else 'dit_partition="attention-ffn"',
+        "block_row_chunk=256" if edit else "block_row_chunk=512",
+        "attention_query_rows=0" if edit else "attention_query_rows=4096",
+        "dit_slots=1",
+        "host_buffers=1",
+        "chunk_mib=8",
+        "packed_cache_mib=0",
+    ]
+    if decoder:
+        settings.append(f"decoder={json.dumps(decoder)}")
+    settings.extend(("[budget]", f"allocator_cap_mib={cap}"))
+    manifest.write_text("\n".join(settings) + "\n")
+    env = os.environ.copy()
+    if "PYTORCH_CUDA_ALLOC_CONF" not in env:
+        env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    worker = subprocess.run(
+        [
+            str(Path(sys.executable).parent / "infeream"),
+            "run",
+            "--config",
+            str(manifest),
+            "--json",
+        ],
+        cwd=image.parent,
+        env=env,
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+    return json.loads(worker.stdout)
 
 
 @pytest.mark.cuda
@@ -31,52 +86,36 @@ def test_installed_generate_and_edit(tmp_path):
         (
             "A small red boat on a quiet lake.",
             31001,
-            [],
+            None,
             2048,
             "5ebcb1c47342995ebc1cf97260caf1c8d11197e1fda0dae3c7d157265df0a7ac",
         ),
         (
             "Make this a black-and-white photograph. Keep the boat, person, lake and trees in place.",
             2026,
-            ["--reference-image", str(tmp_path / "0.png")],
+            "native",
             6144,
             "911468f4b134835cbbcebdef148abeef9d0997e3345b77c3f8e78ccaa29c932e",
         ),
         (
             "Make this a black-and-white photograph. Keep the boat, person, lake and trees in place.",
             2026,
-            [
-                "--reference-image",
-                str(tmp_path / "0.png"),
-                "--edit-decoder",
-                "quintic-v1",
-            ],
+            "quintic-v1",
             6144,
             "f0b2f7242e5ba6299d96f2475451ca36abe395f61fc500422131dcd007cbc334",
         ),
     ]
-    for index, (prompt, seed, extra, cap, expected) in enumerate(commands):
+    for index, (prompt, seed, decoder, cap, expected) in enumerate(commands):
         image = tmp_path / f"{index}.png"
-        cli = Path(sys.executable).parent / "infeream-q4"
-        worker = subprocess.run(
-            [
-                str(cli),
-                "--pack",
-                os.environ["H3_TEST_PACK"],
-                "--prompt",
-                prompt,
-                "--seed",
-                str(seed),
-                "--output",
-                str(image),
-                *extra,
-            ],
-            cwd=tmp_path,
-            text=True,
-            check=True,
-            capture_output=True,
+        receipt = _installed_run(
+            image,
+            os.environ["H3_TEST_PACK"],
+            prompt,
+            seed,
+            "q4",
+            cap,
+            decoder,
         )
-        receipt = json.loads(worker.stdout)
         assert receipt["allocator_limit"]["outcome"] == "completed"
         assert receipt["allocator_limit"]["requested_mib"] == cap
         if index:
@@ -95,6 +134,7 @@ def test_installed_generate_and_edit(tmp_path):
 def test_q4_k_packed_cuda_reads_through_one_block_buffer(tmp_path):
     import gguf
     import numpy as np
+
     from infeream.quant.gguf.weights import GGUFWeights
 
     kind = gguf.GGMLQuantizationType.Q4_K
@@ -122,27 +162,15 @@ def test_q4_k_packed_cuda_reads_through_one_block_buffer(tmp_path):
 )
 def test_installed_q8_text_to_image(tmp_path):
     image = tmp_path / "teapot.png"
-    worker = subprocess.run(
-        [
-            str(Path(sys.executable).parent / "infeream-h3"),
-            "image",
-            "--denoiser",
-            "q8",
-            "--pack",
-            os.environ["H3_TEST_Q8_PACK"],
-            "--prompt",
-            "A red teapot on a wooden table.",
-            "--seed",
-            "2026",
-            "--output",
-            str(image),
-        ],
-        cwd=tmp_path,
-        text=True,
-        check=True,
-        capture_output=True,
+    receipt = _installed_run(
+        image,
+        os.environ["H3_TEST_Q8_PACK"],
+        "A red teapot on a wooden table.",
+        2026,
+        "q8",
+        2048,
+        None,
     )
-    receipt = json.loads(worker.stdout)
     assert receipt["denoiser"] == "q8"
     assert receipt["denoiser_file"] == "minimax_h3_image_pruned-Q8_0.gguf"
     assert receipt["allocator_limit"]["outcome"] == "completed"

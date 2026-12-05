@@ -1,6 +1,7 @@
 """Public edit selection, four-tile color arithmetic, and staged failure recovery."""
 
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -8,8 +9,8 @@ import torch
 from PIL import Image
 
 from infeream.api import ExecutionPolicy, RequestSpec, ResourceBudget, execute, plan
+from infeream.workflows.h3_image.edit_decoder import decode_edit_quintic_v1
 from infeream.workflows.h3_image.session import Q4ImageSession
-from infeream_h3.edit_decoder import decode_edit_quintic_v1
 
 
 def fixture_codec(decode):
@@ -209,23 +210,25 @@ def test_quintic_rejects_untested_geometry_and_precision(
 
 
 def test_publication_identity_covers_community_decoder_bytes(tmp_path, monkeypatch):
-    import hashlib
+    # Reproduce the installed source layout in a disposable directory.
 
-    from infeream.workflows.h3_image import capped_request
-    from infeream_h3 import edit_decoder
+    from infeream.planning import q4_calibration
+    from infeream.workflows.h3_image import capped_request, edit_decoder
 
-    path = tmp_path / "edit_decoder.py"
-    path.write_bytes(b"original source")
-    monkeypatch.setattr(edit_decoder, "__file__", str(path))
+    root = Path(q4_calibration.__file__).resolve().parents[2]
+    relocated = tmp_path / Path(edit_decoder.__file__).relative_to(root)
+    relocated.parent.mkdir(parents=True)
+    relocated.write_bytes(b"original source")
+    monkeypatch.setattr(
+        q4_calibration,
+        "__file__",
+        str(tmp_path / "infeream/planning/q4_calibration.py"),
+    )
     monkeypatch.setattr(capped_request, "local_pack_identity", lambda *args: "pack")
-    monkeypatch.setattr(capped_request, "runtime_digest", lambda: "runtime")
     args = {"pack": tmp_path, "edit_decoder": "quintic-v1"}
     before = capped_request._render_identity(args)
+    relocated.write_bytes(b"changed during rendering")
     assert (
-        before["edit_decoder_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    )
-    path.write_bytes(b"changed during rendering")
-    assert capped_request._render_identity(args) != before
-    assert "edit_decoder_sha256" not in capped_request._render_identity(
-        {"pack": tmp_path}
+        capped_request._render_identity(args)["runtime_sha256"]
+        != before["runtime_sha256"]
     )

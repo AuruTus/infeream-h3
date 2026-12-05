@@ -8,7 +8,6 @@ import re
 import subprocess
 from importlib.util import resolve_name
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 # Entry points reachable externally, including python -m and the isolated edit worker.
@@ -74,7 +73,26 @@ def git(source: Path, *args: str) -> bytes:
     return subprocess.check_output(["git", "-C", str(source), *args])
 
 
-def snapshot(source: Path, commit: str, root: Path) -> tuple[dict, dict[str, bytes]]:
+def release_sources(root: Path, lock: dict) -> dict[str, bytes]:
+    """Read only the reviewed community sources needed to reproduce this release."""
+    if not lock["deviations"].keys() <= lock["files"].keys() or (
+        lock["additions"].keys() & lock["files"].keys()
+    ):
+        raise ValueError("Invalid ownership in upstream lock")
+    sources = {}
+    for path, checksum in (lock["deviations"] | lock["additions"]).items():
+        target = root / path
+        if not target.is_relative_to(root / "infeream") or target.resolve() != target:
+            raise ValueError(f"Invalid release path: {path}")
+        if not target.is_file() or digest(data := target.read_bytes()) != checksum:
+            raise ValueError(f"Local release-source drift: {path}")
+        sources[path] = data
+    return sources
+
+
+def snapshot(
+    source: Path, commit: str, root: Path, old: dict
+) -> tuple[dict, dict[str, bytes]]:
     if (
         not re.fullmatch("[0-9a-f]{40}", commit)
         or git(source, "cat-file", "-t", commit).strip() != b"commit"
@@ -88,44 +106,34 @@ def snapshot(source: Path, commit: str, root: Path) -> tuple[dict, dict[str, byt
     original = {
         p: git(source, "show", f"{commit}:{p}") for p in paths if p.endswith(".py")
     }
-    patches = sorted((root / "patches").glob("*.patch"))
-    with TemporaryDirectory() as tmp:
-        stage = Path(tmp)
-        for p, data in original.items():
-            target = stage / p
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        for patch in patches:
-            subprocess.run(
-                ["git", "apply", "--whitespace=error", str(patch.resolve())],
-                cwd=stage,
-                check=True,
+    release = release_sources(root, old)
+    for path in old["deviations"]:
+        if path not in original or digest(original[path]) != old["files"][path]:
+            raise ValueError(
+                f"Upstream changed the base of a release deviation; reconcile {path}"
             )
-        if {
-            p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()
-        } != original.keys():
-            raise ValueError("Keep local additions outside upstream-owned files")
-        materialized = {p: (stage / p).read_bytes() for p in original}
+    if collisions := old["additions"].keys() & original.keys():
+        raise ValueError(f"Upstream now owns a release addition: {sorted(collisions)}")
+    materialized = original | release
     selected = {p: materialized[p] for p in closure(materialized)}
-    if any(materialized[p] != original[p] for p in original.keys() - selected.keys()):
-        raise ValueError("Patch modifies source outside the H3 dependency closure")
+    if unreachable := release.keys() - selected.keys():
+        raise ValueError(
+            f"Review release files outside the new dependency closure: {sorted(unreachable)}"
+        )
     lock = {
         "repository": "AuruTus/infeream",
         "commit": commit,
         "roots": list(ROOTS),
-        "patches": {
-            p.relative_to(root).as_posix(): digest(p.read_bytes()) for p in patches
-        },
-        "files": {p: digest(original[p]) for p in selected},
-        "patched_files": {
-            p: digest(data) for p, data in selected.items() if data != original[p]
-        },
+        "files": {p: digest(original[p]) for p in selected if p in original},
+        "deviations": old["deviations"],
+        "additions": old["additions"],
     }
     return lock, selected
 
 
-def verify_local(root: Path, lock: dict, *, check_patches: bool = True) -> None:
-    expected = lock["files"] | lock["patched_files"]
+def verify_local(root: Path, lock: dict) -> None:
+    release_sources(root, lock)
+    expected = lock["files"] | lock["deviations"] | lock["additions"]
     paths = {p.relative_to(root).as_posix() for p in (root / "infeream").rglob("*.py")}
     if paths != expected.keys():
         raise ValueError(
@@ -135,13 +143,6 @@ def verify_local(root: Path, lock: dict, *, check_patches: bool = True) -> None:
         target = root / p
         if target.resolve() != target or digest(target.read_bytes()) != checksum:
             raise ValueError(f"Local upstream-source drift: {p}")
-    if check_patches:
-        actual = {
-            p.relative_to(root).as_posix(): digest(p.read_bytes())
-            for p in (root / "patches").glob("*.patch")
-        }
-        if actual != lock["patches"]:
-            raise ValueError("Local patch set differs from UPSTREAM.lock")
 
 
 def write_sources(destination: Path, sources: dict[str, bytes]) -> None:
@@ -173,13 +174,13 @@ def main() -> None:
     else:
         if args.output:
             parser.error("--output applies only to export")
-        verify_local(ROOT, old, check_patches=not updating)
+        verify_local(ROOT, old)
     if updating and (not args.source or not args.commit):
         parser.error("sync requires --source and --commit")
     if not updating and args.commit:
         parser.error("check uses the commit already in UPSTREAM.lock")
     if args.source:
-        new, sources = snapshot(args.source, args.commit or old["commit"], ROOT)
+        new, sources = snapshot(args.source, args.commit or old["commit"], ROOT, old)
         if updating:
             write_sources(ROOT, sources)
             for path in old["files"].keys() - sources.keys():
@@ -189,13 +190,15 @@ def main() -> None:
             old = new
         elif new != old:
             raise ValueError(
-                "Pinned Git tree and patch set do not reproduce UPSTREAM.lock"
+                "Pinned Git tree and release sources do not reproduce UPSTREAM.lock"
             )
         elif args.action == "export":
             # A new directory ensures existing or locally modified files are never replaced.
             args.output.mkdir()
             write_sources(args.output.resolve(), sources)
-    print(f"Verified {len(old['files'])} runtime modules from {old['commit']}")
+    print(
+        f"Verified {len(old['files'])} upstream modules and {len(old['additions'])} local additions at {old['commit']}"
+    )
 
 
 if __name__ == "__main__":

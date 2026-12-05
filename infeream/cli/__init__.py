@@ -2,16 +2,12 @@
 
 import argparse
 import json
-import os
-import subprocess
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Optional, get_args
 
 from infeream.application.contracts import FC1Precision
-from infeream_h3.cli import q4_main as q4_main
-from infeream_h3.cli import render as render
 
 
 def _add_fc1_option(parser: argparse.ArgumentParser) -> None:
@@ -28,11 +24,6 @@ def _add_fc1_option(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: Optional[list[str]] = None) -> None:
-    args_in = sys.argv[1:] if argv is None else argv
-    if args_in[:1] == ["image"]:
-        from infeream_h3.cli import main as community_main
-
-        return community_main(args_in)
     parser = argparse.ArgumentParser(
         prog="infeream", description="Plan, run and inspect streamed H3 image requests."
     )
@@ -55,47 +46,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
     inspect.add_argument("--pack", type=Path, required=True)
     inspect.add_argument("--denoiser", choices=("q4", "q8"), default="q4")
-    bench = commands.add_parser("bench", help="Run benchmark suites")
-    runner = bench.add_subparsers(dest="operation", required=True).add_parser("run")
-    runner.add_argument("--config", type=Path, required=True)
-    runner.add_argument(
-        "--suite",
-        choices=("h3-image-baseline",),
-        default="h3-image-baseline",
-    )
-    runner.add_argument("--dry-run", action="store_true")
-    research = commands.add_parser(
-        "research", help="Delegate to the research tools in a checkout"
-    )
-    research.add_argument(
-        "--checkout",
-        type=Path,
-        default=Path(os.environ.get("INFEREAM_RESEARCH_ROOT", ".")),
-    )
-    research.add_argument("operation", choices=("status", "trace"))
-    research.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
-        if args.command == "research":
-            root = args.checkout.resolve()
-            script = root / "scripts" / "research" / f"{args.operation}.py"
-            if not script.is_file():
-                parser.error(
-                    "Supply a research checkout via --checkout or INFEREAM_RESEARCH_ROOT"
-                )
-            code = subprocess.run(
-                [sys.executable, str(script), *args.arguments], cwd=root, check=False
-            ).returncode
-            if code:
-                parser.exit(code)
-            return
-        if args.command == "bench":
-            from infeream.cli.benchmark import command
-
-            code = command(args)
-            if code:
-                parser.exit(code)
-            return
         if args.command == "inspect":
             from infeream.application.inspection import inspect_pack
 

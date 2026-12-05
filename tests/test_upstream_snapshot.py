@@ -20,20 +20,20 @@ spec.loader.exec_module(sync)
 def test_runtime_matches_lock() -> None:
     lock = json.loads((PROJECT / "UPSTREAM.lock").read_text())
     sync.verify_local(PROJECT, lock)
-    paths = {p: (PROJECT / p).read_bytes() for p in lock["files"]}
+    paths = {p: (PROJECT / p).read_bytes() for p in lock["files"] | lock["additions"]}
     assert set(sync.closure(paths)) == set(paths)
     assert lock["roots"] == list(sync.ROOTS)
 
 
-@pytest.mark.parametrize("kind", ["edited", "added", "removed", "patch"])
+@pytest.mark.parametrize("kind", ["edited", "added", "removed"])
 def test_reject_local_runtime_drift(tmp_path: Path, kind: str) -> None:
     module = tmp_path / "infeream/__init__.py"
     module.parent.mkdir()
     module.write_bytes(b"")
     lock = {
         "files": {"infeream/__init__.py": sync.digest(b"")},
-        "patched_files": {},
-        "patches": {},
+        "deviations": {},
+        "additions": {},
     }
     if kind == "added":
         module.with_name("other.py").touch()
@@ -41,9 +41,6 @@ def test_reject_local_runtime_drift(tmp_path: Path, kind: str) -> None:
         module.unlink()
     elif kind == "edited":
         module.write_text("changed")
-    else:
-        (tmp_path / "patches").mkdir()
-        (tmp_path / "patches/unknown.patch").touch()
     with pytest.raises(ValueError):
         sync.verify_local(tmp_path, lock)
 
@@ -78,7 +75,8 @@ def test_pin_uses_committed_bytes_and_dependency_closure(
     pin = git("rev-parse", "HEAD")
     (package / "model.py").write_text("version = 2\n")
     monkeypatch.setattr(sync, "ROOTS", ("infeream.cli",))
-    lock, files = sync.snapshot(source, pin, tmp_path)
+    empty = {"files": {}, "deviations": {}, "additions": {}}
+    lock, files = sync.snapshot(source, pin, tmp_path, empty)
     assert sorted(files) == [
         "infeream/__init__.py",
         "infeream/cli.py",
@@ -88,17 +86,19 @@ def test_pin_uses_committed_bytes_and_dependency_closure(
     assert files["infeream/model.py"] == b"version = 1\n"
     assert lock["commit"] == pin
     with pytest.raises(ValueError, match="full upstream commit"):
-        sync.snapshot(source, "HEAD", tmp_path)
+        sync.snapshot(source, "HEAD", tmp_path, empty)
 
-    # Export uses only the lock, patches and upstream commit in an otherwise empty product tree.
+    # Export reads reviewed release files directly and gets every other module from Git.
     product = tmp_path / "product"
-    product.mkdir()
-    (product / "patches").mkdir()
-    patch = product / "patches/test.patch"
-    patch.write_text(
-        "--- a/infeream/model.py\n+++ b/infeream/model.py\n@@ -1 +1 @@\n-version = 1\n+version = 3\n"
-    )
-    lock, files = sync.snapshot(source, pin, product)
+    package = product / "infeream"
+    package.mkdir(parents=True)
+    model = package / "model.py"
+    model.write_text("from . import extension\nversion = 3\n")
+    extension = package / "extension.py"
+    extension.write_text("version = 7\n")
+    lock["deviations"]["infeream/model.py"] = sync.digest(model.read_bytes())
+    lock["additions"]["infeream/extension.py"] = sync.digest(extension.read_bytes())
+    lock, files = sync.snapshot(source, pin, product, lock)
     (product / "UPSTREAM.lock").write_text(json.dumps(lock))
     exported = tmp_path / "rebuilt"
     monkeypatch.setattr(sync, "ROOT", product)
@@ -115,10 +115,37 @@ def test_pin_uses_committed_bytes_and_dependency_closure(
         ],
     )
     sync.main()
-    assert (exported / "infeream/model.py").read_bytes() == b"version = 3\n"
+    assert (exported / "infeream/model.py").read_bytes() == model.read_bytes()
+    assert (exported / "infeream/extension.py").read_bytes() == extension.read_bytes()
     assert not (exported / "infeream/unrelated.py").exists()
-    # Incorrect provenance hashes are detected even when installed bytes are correct.
-    lock["files"]["infeream/model.py"] = lock["patched_files"]["infeream/model.py"]
-    (product / "UPSTREAM.lock").write_text(json.dumps(lock))
-    with pytest.raises(ValueError, match="do not reproduce"):
+    # All overlays are retained if upstream changes a file under local ownership.
+    git("add", "infeream/model.py")
+    git(
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "change base",
+    )
+    with pytest.raises(ValueError, match="reconcile infeream/model.py"):
+        sync.snapshot(source, git("rev-parse", "HEAD"), product, lock)
+    (source / "infeream/model.py").write_text("version = 1\n")
+    (source / "infeream/extension.py").touch()
+    git("add", "infeream")
+    git(
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "add colliding path",
+    )
+    with pytest.raises(ValueError, match="owns a release addition"):
+        sync.snapshot(source, git("rev-parse", "HEAD"), product, lock)
+    model.write_text("local change\n")
+    with pytest.raises(ValueError, match="Local release-source drift"):
         sync.main()
+    assert model.read_text() == "local change\n"
