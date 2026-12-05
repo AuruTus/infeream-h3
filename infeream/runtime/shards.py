@@ -12,7 +12,7 @@ from typing import Self
 import torch
 from safetensors import safe_open
 
-from .weights import WeightLayout
+from infeream.runtime.weights import WeightLayout
 
 
 @dataclass(frozen=True)

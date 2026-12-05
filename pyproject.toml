@@ -30,7 +30,11 @@ testpaths = ["tests"]
 markers = ["cuda: optional synthetic CUDA check", "trained: optional installed trained-product check"]
 
 [tool.ruff.lint]
+extend-select = ["TID252"]
 ignore = ["UP007", "UP045"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.setuptools.data-files]
 "share/infeream-h3" = ["UPSTREAM.lock"]

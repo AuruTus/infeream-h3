@@ -5,7 +5,11 @@ from typing import Union
 import torch
 from torch import Tensor
 
-from .image_block import AdaptiveModulation, BlockConfig, ImageTransformerBlock
+from infeream.module.denoisers.image_block import (
+    AdaptiveModulation,
+    BlockConfig,
+    ImageTransformerBlock,
+)
 
 
 class _CurveModulation(AdaptiveModulation):

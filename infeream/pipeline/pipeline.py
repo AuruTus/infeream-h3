@@ -2,8 +2,7 @@
 
 from infeream.graph import GraphNode, ModelDAG, TensorDependency
 from infeream.graph.model import Topology
-
-from .contracts import Stage, TensorSpec
+from infeream.pipeline.contracts import Stage, TensorSpec
 
 
 class Pipeline:

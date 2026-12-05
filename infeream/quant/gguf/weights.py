@@ -13,7 +13,7 @@ import gguf
 import numpy as np
 import torch
 
-from .metadata import GGUFDirectory, aligned_bytes
+from infeream.quant.gguf.metadata import GGUFDirectory, aligned_bytes
 
 
 @dataclass
@@ -140,7 +140,7 @@ class GGUFWeights(GGUFDirectory):
             raise ValueError(f"Unsupported H3 GGUF tensor type {tensor.kind.name}")
         block, size = gguf.GGML_QUANT_SIZES[tensor.kind]
         if self.cuda_decode and destination.is_cuda:
-            from .cuda import read_packed_cuda
+            from infeream.quant.gguf.cuda import read_packed_cuda
 
             if self.decode_chunk_bytes < size:
                 raise ValueError(

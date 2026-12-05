@@ -5,8 +5,8 @@ from math import prod
 
 from torch import Tensor, nn
 
-from .backbone import BackboneConfig, H3Backbone
-from .h3 import pack_rows
+from infeream.module.denoisers.backbone import BackboneConfig, H3Backbone
+from infeream.module.denoisers.h3 import pack_rows
 
 
 @dataclass(frozen=True)

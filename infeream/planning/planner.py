@@ -4,8 +4,12 @@ from collections.abc import Iterator
 from itertools import pairwise
 
 from infeream.graph import ModelDAG
-
-from .cost import BlockEstimate, PartitionPlan, ResourceBudget, estimate_partition
+from infeream.planning.cost import (
+    BlockEstimate,
+    PartitionPlan,
+    ResourceBudget,
+    estimate_partition,
+)
 
 
 class InfeasiblePartition(ValueError):

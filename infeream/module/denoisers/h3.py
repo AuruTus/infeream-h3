@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .backbone import H3Backbone
+    from infeream.module.denoisers.backbone import H3Backbone
 
 from dataclasses import dataclass
 

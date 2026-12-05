@@ -5,8 +5,8 @@ from typing import Optional, TypeVar
 
 import torch
 
-from .cuda import drain_stage_streams
-from .graph import ExecutionDAG
+from infeream.runtime.cuda import drain_stage_streams
+from infeream.runtime.graph import ExecutionDAG
 
 _Activation = TypeVar("_Activation")
 

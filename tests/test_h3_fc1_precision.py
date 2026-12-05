@@ -13,8 +13,8 @@ from infeream.adapters.h3.image_weights import PrunedImageCheckpoint
 from infeream.workflows.h3_image import fc1_precision, stages
 from infeream.workflows.h3_image.fc1_precision import FC1Dispatch
 from infeream.workflows.h3_image.sampler import ImageReference, sample_q4_image_latents
-from . import block_fixture as fixtures
-from .block_fixture import _Weights
+from tests import block_fixture as fixtures
+from tests.block_fixture import _Weights
 
 tiny_q4_request = fixtures.tiny_q4_request
 

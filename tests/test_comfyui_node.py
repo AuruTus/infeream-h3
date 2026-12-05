@@ -1,8 +1,10 @@
 import importlib.util
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 import torch
@@ -13,14 +15,69 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture
-def adapter(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "comfy_infeream_test", NODE / "__init__.py"
-    )
+@pytest.fixture(autouse=True)
+def isolate_registration(monkeypatch):
+    for name in sys.modules.copy():
+        if name.split(".", 1)[0] == "comfyui_infeream":
+            monkeypatch.delitem(sys.modules, name)
+    yield
+    for name in sys.modules.copy():
+        if name.split(".", 1)[0] == "comfyui_infeream":
+            sys.modules.pop(name)
+
+
+def load_node(path: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path / "__init__.py")
+    assert spec and spec.loader
     package = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, package)
     spec.loader.exec_module(package)
+    return package
+
+
+def test_loader_reuses_same_physical_node_and_refuses_foreign_install(
+    tmp_path, monkeypatch
+):
+    link = tmp_path / "node-renamed.by-user"
+    link.symlink_to(NODE, target_is_directory=True)
+    first = load_node(NODE, "/custom nodes/arbitrary-key", monkeypatch)
+    linked = load_node(link, str(link), monkeypatch)
+    assert first.NODE_CLASS_MAPPINGS == linked.NODE_CLASS_MAPPINGS
+    assert sys.modules["comfyui_infeream.nodes"].InfereamH3 is linked.InfereamH3
+
+    other = tmp_path / "different-copy"
+    shutil.copytree(NODE, other, ignore=shutil.ignore_patterns("__pycache__"))
+    with pytest.raises(ImportError, match="already registered"):
+        load_node(other, str(other), monkeypatch)
+    assert first.InfereamH3 is sys.modules["comfyui_infeream.nodes"].InfereamH3
+
+
+def test_failed_registration_releases_its_modules(tmp_path, monkeypatch):
+    failed = tmp_path / "incomplete"
+    failed.mkdir()
+    shutil.copy(NODE / "__init__.py", failed)
+    (failed / "config.py").write_text("version = 1")
+    (failed / "nodes.py").write_text(
+        "from comfyui_infeream.config import version\n"
+        "raise ModuleNotFoundError('missing host dependency')"
+    )
+    with pytest.raises(ModuleNotFoundError, match="missing host dependency"):
+        load_node(failed, str(failed), monkeypatch)
+    assert not any(key.split(".", 1)[0] == "comfyui_infeream" for key in sys.modules)
+    assert load_node(NODE, "comfy_test_retry", monkeypatch).InfereamH3
+
+
+def test_loader_refuses_reserved_package_name_collision(monkeypatch):
+    other = ModuleType("comfyui_infeream")
+    monkeypatch.setitem(sys.modules, "comfyui_infeream", other)
+    with pytest.raises(ImportError, match="already registered"):
+        load_node(NODE, "comfy_test_shadow", monkeypatch)
+    assert sys.modules["comfyui_infeream"] is other
+
+
+@pytest.fixture
+def adapter(tmp_path, monkeypatch):
+    package = load_node(NODE, "comfy_infeream_test", monkeypatch)
     cli = tmp_path / "fake cli"
     cli.write_text(
         f"#!{sys.executable}\n"

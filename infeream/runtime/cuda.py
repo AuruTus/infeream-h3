@@ -10,9 +10,8 @@ import torch
 from torch.func import functional_call
 
 from infeream.planning import PartitionPlan
-
-from .graph import ExecutionDAG, ExecutionStage
-from .weights import WeightLoader
+from infeream.runtime.graph import ExecutionDAG, ExecutionStage
+from infeream.runtime.weights import WeightLoader
 
 
 def timed_event(stream: torch.cuda.Stream) -> torch.cuda.Event:

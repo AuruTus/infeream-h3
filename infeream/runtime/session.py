@@ -10,9 +10,14 @@ from typing import Optional, Self, Union
 import torch
 from torch.func import functional_call
 
-from .cuda import StageTiming, StreamingResult, drain_stage_streams, timed_event
-from .graph import schedule_ordered_groups
-from .shards import ShardReader
+from infeream.runtime.cuda import (
+    StageTiming,
+    StreamingResult,
+    drain_stage_streams,
+    timed_event,
+)
+from infeream.runtime.graph import schedule_ordered_groups
+from infeream.runtime.shards import ShardReader
 
 
 @dataclass(frozen=True)

@@ -6,10 +6,9 @@ import torch
 
 from infeream.graph import ModelDAG
 from infeream.planning import PartitionPlan, ResourceBudget
-
-from .cuda import StreamingResult, execute_cuda
-from .graph import ExecutionDAG
-from .weights import CheckpointPaths, WeightLoader
+from infeream.runtime.cuda import StreamingResult, execute_cuda
+from infeream.runtime.graph import ExecutionDAG
+from infeream.runtime.weights import CheckpointPaths, WeightLoader
 
 
 class ExecutionScheduler:

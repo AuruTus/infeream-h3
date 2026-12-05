@@ -1,5 +1,5 @@
 """Public command-line entry point."""
 
-from .router import main
+from infeream.cli.router import main
 
 __all__ = ["main"]

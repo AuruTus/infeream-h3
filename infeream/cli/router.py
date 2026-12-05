@@ -3,7 +3,7 @@
 import argparse
 from typing import Optional
 
-from .commands import inspect, request
+from infeream.cli.commands import inspect, request
 
 
 def main(argv: Optional[list[str]] = None) -> None:

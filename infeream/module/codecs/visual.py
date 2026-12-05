@@ -9,7 +9,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .vae import GaussianPosterior
+from infeream.module.codecs.vae import GaussianPosterior
 
 
 @dataclass(frozen=True)

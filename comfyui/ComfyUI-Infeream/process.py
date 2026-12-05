@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .config import RuntimeConfig
+from comfyui_infeream.config import RuntimeConfig
 
 
 def invoke(

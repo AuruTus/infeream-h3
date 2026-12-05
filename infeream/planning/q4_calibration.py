@@ -8,8 +8,7 @@ from typing import Optional
 
 from infeream.adapters.h3.assets import denoiser_filename
 from infeream.adapters.h3.request_phases import TEXT_PHASES
-
-from .q4_residency import select_packed_blocks
+from infeream.planning.q4_residency import select_packed_blocks
 
 DIT_ASSET = denoiser_filename("q4")
 DIT_TOTAL_BYTES = 12_721_119_968

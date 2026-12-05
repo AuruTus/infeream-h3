@@ -9,8 +9,7 @@ from typing import TYPE_CHECKING, Literal, Union
 from infeream.application.contracts import ExecutionPolicy, ResourceBudget
 from infeream.application.inspection import available_denoisers
 from infeream.application.service import legacy_request as run_request
-
-from .request import add_fc1_option
+from infeream.cli.commands.request import add_fc1_option
 
 if TYPE_CHECKING:
     from infeream.application.service import LegacyRenderer

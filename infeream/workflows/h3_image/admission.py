@@ -14,8 +14,7 @@ from infeream.planning.q4_calibration import (
     local_pack_identity,
     runtime_digest,
 )
-
-from .artifacts import _stage_request_files, decoded_rgb
+from infeream.workflows.h3_image.artifacts import _stage_request_files, decoded_rgb
 
 
 def unrestricted_environment(pack: Path, denoiser: str = "q4") -> dict:

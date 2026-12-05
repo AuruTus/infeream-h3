@@ -7,7 +7,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .image_block import (
+from infeream.module.denoisers.image_block import (
     BlockConfig,
     ImageAttention,
     ImageFeedForward,

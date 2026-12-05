@@ -6,10 +6,9 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
+from comfyui_infeream.config import RuntimeConfig
+from comfyui_infeream.process import invoke
 from PIL import Image
-
-from .config import RuntimeConfig
-from .process import invoke
 
 
 def _write_reference(image: torch.Tensor, path: Path) -> None:

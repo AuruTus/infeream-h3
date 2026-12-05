@@ -9,3 +9,7 @@ Start with `python scripts/sync_upstream.py check`. `UPSTREAM.lock` records the 
 ## Validation
 
 Run `python scripts/check_architecture.py`, `ruff check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts`, `ruff format --check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts`, `ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py scripts` and `CUDA_VISIBLE_DEVICES='' python -m pytest -q`. Follow [the installed-wheel checks](CONTRIBUTING.md). Use Python 3.12, explicit public types and lowercase conventional commit subjects. Keep model files, private paths and research artifacts out of the package. Update user documentation when behavior changes.
+
+## Import convention
+
+Use explicit absolute imports throughout first-party Python code, including local, lazy and type-only imports. Preserve module and worker dependency boundaries. Never add wildcard imports or suppress TID252. Before completion, run `ruff check --config pyproject.toml --select TID252 --ignore-noqa .` and `python scripts/check_architecture.py`.

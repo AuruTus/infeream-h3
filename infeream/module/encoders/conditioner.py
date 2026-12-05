@@ -6,8 +6,8 @@ from typing import Any, Optional
 import torch
 from torch import Tensor, nn
 
-from .qwen import QwenConfig, QwenTextEncoder
-from .vision import QwenVisionEncoder, VisionConfig
+from infeream.module.encoders.qwen import QwenConfig, QwenTextEncoder
+from infeream.module.encoders.vision import QwenVisionEncoder, VisionConfig
 
 
 def media_positions(

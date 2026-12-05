@@ -1,4 +1,4 @@
-from .cost import (
+from infeream.planning.cost import (
     BlockEstimate,
     ByteUnit,
     PartitionPlan,
@@ -6,7 +6,7 @@ from .cost import (
     ResourceBudget,
     estimate_partition,
 )
-from .planner import InfeasiblePartition, PartitionPlanner
+from infeream.planning.planner import InfeasiblePartition, PartitionPlanner
 
 __all__ = [
     "BlockEstimate",

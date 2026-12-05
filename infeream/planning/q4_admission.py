@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from statistics import median
 
-from .q4_calibration import MIB, pinned_peaks, validate
+from infeream.planning.q4_calibration import MIB, pinned_peaks, validate
 
 POLICY_FIELDS = (
     "host_buffers",

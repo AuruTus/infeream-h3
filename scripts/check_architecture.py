@@ -1,4 +1,4 @@
-"""Check architectural imports without executing product code.
+"""Check first-party absolute imports and the product dependency graph with ASTs.
 
 Edges include imports in functions, type-only branches, literal module-loader
 calls and package initializers. Arbitrary reflection, computed file paths,
@@ -8,6 +8,8 @@ this AST model. A recognized module loader with an unknown target fails closed.
 
 import argparse
 import ast
+import os
+import subprocess
 import sys
 import tomllib
 from collections import defaultdict, deque
@@ -346,11 +348,15 @@ def _targets(tree: ast.Module, package: str, module: str) -> list[tuple[int, str
         if isinstance(node, ast.Import):
             names = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            base = resolve_name("." * node.level + (node.module or ""), package)
-            names = [
-                f"{base}.{a.name}" if a.name != "*" else "!unbounded star import"
-                for a in node.names
-            ]
+            try:
+                base = resolve_name("." * node.level + (node.module or ""), package)
+            except ImportError as exc:
+                names = [f"!invalid relative import: {exc}"]
+            else:
+                names = [
+                    f"{base}.{a.name}" if a.name != "*" else "!unbounded star import"
+                    for a in node.names
+                ]
         elif isinstance(node, ast.Subscript) and "sys.modules" in _names(
             node.value, aliases
         ):
@@ -399,22 +405,93 @@ def _reachable(
     return None
 
 
+def first_party_python_files(root: Path) -> list[Path]:
+    """Discover Python sources and stubs, including new files in future packages."""
+    if (root / ".git").exists():
+        paths = subprocess.check_output(
+            [
+                "git",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                "*.py",
+                "*.pyi",
+            ],
+            cwd=root,
+        )
+        candidates = {root / os.fsdecode(name) for name in paths.split(b"\0") if name}
+        # Wheel discovery can include ignored modules under the product package.
+        # Preserve the dependency check for every product source on disk.
+        candidates.update((root / "infeream").rglob("*.py"))
+        return sorted(path for path in candidates if path.is_file())
+    return sorted(
+        path
+        for path in root.rglob("*")
+        if path.suffix in {".py", ".pyi"} and path.is_file()
+    )
+
+
+def _relative_imports(tree: ast.Module) -> list[tuple[int, str]]:
+    """Inspect executable syntax in all scopes, including literal dynamic imports."""
+    aliases = _aliases(tree)
+    findings = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            findings.append(
+                (node.lineno, "relative import; use an absolute module name")
+            )
+        elif isinstance(node, ast.Call):
+            called = _names(node.func, aliases)
+            keywords = {kw.arg: kw.value for kw in node.keywords}
+            if "importlib.import_module" in called:
+                target = _literal(node.args[0] if node.args else keywords.get("name"))
+                if target is not None and target.startswith("."):
+                    findings.append((node.lineno, "relative import_module target"))
+            if called & {"__import__", "builtins.__import__"}:
+                level = node.args[4] if len(node.args) > 4 else keywords.get("level")
+                if level is not None and not (
+                    isinstance(level, ast.Constant)
+                    and type(level.value) is int
+                    and level.value == 0
+                ):
+                    findings.append(
+                        (
+                            node.lineno,
+                            "__import__ requires an absolute import level of zero",
+                        )
+                    )
+    return findings
+
+
 def violations(root: Path) -> list[str]:
     modules = {}
-    for path in sorted((root / "infeream").rglob("*.py")):
-        parts = path.relative_to(root).with_suffix("").parts
-        modules[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = path
     errors = []
+    for path in first_party_python_files(root):
+        rel = path.relative_to(root)
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(rel))
+        except SyntaxError as exc:
+            errors.append(f"{rel}:{exc.lineno}: invalid Python syntax: {exc.msg}")
+            continue
+        errors.extend(
+            f"{rel}:{line}: {issue}" for line, issue in _relative_imports(tree)
+        )
+        if rel.parts[0] == "infeream" and path.suffix == ".py":
+            parts = rel.with_suffix("").parts
+            module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+            modules[module] = (path, tree)
     graph: dict[str, set[str]] = defaultdict(set)
     layers: dict[str, set[str]] = defaultdict(set)
-    for module, path in modules.items():
+    for module, (path, tree) in modules.items():
         rel = path.relative_to(root)
         package = module if path.name == "__init__.py" else module.rpartition(".")[0]
         owner = _role(module)
         if owner not in ALLOWED:
             errors.append(f"{rel}: unclassified production package {owner}")
             continue
-        tree = ast.parse(path.read_text(), filename=str(rel))
         if module in FACADES and not _facade_valid(tree, FACADES[module]):
             errors.append(
                 f"{rel}: compatibility facade must re-export its exact public names"
