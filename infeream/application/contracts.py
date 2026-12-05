@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal, Optional, Union
 
 from infeream.workflows.h3_image.edit_policy import FC1Precision
+from infeream.workflows.h3_image.resource_geometry import GeometryEstimate
 
 
 class InvalidRequest(ValueError):
@@ -106,6 +107,8 @@ class ExecutionPlan:
     policy: ExecutionPolicy
     budget: ResourceBudget
     selected_policy: Optional[ExecutionPolicy] = None
+
+    geometry_estimate: Optional[GeometryEstimate] = None
 
     @property
     def assessment(self) -> PlanAssessment:

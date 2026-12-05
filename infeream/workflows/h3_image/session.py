@@ -5,8 +5,9 @@ import json
 import os
 import resource
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from importlib.metadata import version
+from math import prod
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -19,7 +20,11 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 
 from infeream.adapters.h3.assets import denoiser_filename
-from infeream.adapters.h3.configuration import read_config_object
+from infeream.adapters.h3.configuration import (
+    read_config_object,
+    read_image_codec_config,
+)
+from infeream.adapters.h3.reference_geometry import reference_geometry
 from infeream.adapters.h3.request_phases import EDIT_PHASE_ORDERS, TEXT_PHASES
 from infeream.module.denoisers.image_pruned import (
     validate_attention_query_rows,
@@ -146,10 +151,6 @@ class Q4ImageSession:
         tokenizer_path = image_dir / "tokenizer/tokenizer.json"
         if not tokenizer_path.is_file():
             raise FileNotFoundError(f"Missing H3 tokenizer: {tokenizer_path}")
-        torch.cuda.init()
-        if cuda.type == "cuda" and cuda.index is None:
-            cuda = torch.device("cuda", torch.cuda.current_device())
-        start = perf_counter()
         try:
             tokenizer = Tokenizer.from_file(str(tokenizer_path))
         except Exception as error:
@@ -157,6 +158,17 @@ class Q4ImageSession:
             raise ValueError(
                 f"Cannot load H3 tokenizer {tokenizer_path}: {error}"
             ) from error
+        codec = read_image_codec_config(image_dir)
+        self._compression = prod(codec.spatial_downsample_factors)
+        self._latent_channels = codec.latent_channels
+        if self._compression * 2 != 32:
+            raise ValueError(
+                "The H3 profile requires a 32-pixel projected latent patch"
+            )
+        torch.cuda.init()
+        if cuda.type == "cuda" and cuda.index is None:
+            cuda = torch.device("cuda", torch.cuda.current_device())
+        start = perf_counter()
         text_path = pack / "text/qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
         dit_path = pack / "dit" / dit_asset
         config = QwenConfig.from_dict(
@@ -475,9 +487,9 @@ class Q4ImageSession:
         tokens = torch.tensor([ids], device="cpu", dtype=torch.long)
         noise = torch.randn(
             1,
-            24,
-            height // 16,
-            width // 16,
+            self._latent_channels,
+            height // self._compression,
+            width // self._compression,
             device="cpu",
             dtype=torch.float32,
             generator=torch.Generator(device="cpu").manual_seed(seed),
@@ -573,7 +585,7 @@ class Q4ImageSession:
             return measure("decode", load_and_decode)
 
         if reference_image is not None:
-            from infeream.adapters.h3.reference_pixels import resize_reference_pixels
+            from infeream.adapters.h3.reference_pixels import prepare_reference_pixels
             from infeream.module.encoders.vision import VisionConfig
             from infeream.workflows.h3_image.edit_conditioning import (
                 encode_edit_conditioning,
@@ -591,9 +603,13 @@ class Q4ImageSession:
                     image_dir / "text_encoder/config.json", "vision_config"
                 )
             )
-            with _open_edit_reference(reference_image) as source:
+            with _open_edit_reference(
+                reference_image, target=(width, height)
+            ) as source:
+                geometry = reference_geometry(*source.size)
                 source_rgb = np.array(source, dtype=np.uint8)
-            source_digest = hashlib.sha256(source_rgb.tobytes()).hexdigest()
+            edit_details["reference_geometry"] = asdict(geometry)
+            source_digest = hashlib.sha256(memoryview(source_rgb)).hexdigest()
             source_tensor = (
                 torch.from_numpy(source_rgb)
                 .permute(2, 0, 1)
@@ -601,6 +617,7 @@ class Q4ImageSession:
                 .float()
                 .div_(255)
             )
+            del source_rgb
             edit_details.update(
                 processor_sha256=processor_digest,
                 reference_rgb_sha256=source_digest,
@@ -620,6 +637,9 @@ class Q4ImageSession:
                     ),
                 )
                 ids = result.token_ids[0].tolist()
+                edit_details["reference_vision_tokens"] = (
+                    int(result.vision_mask.sum().item()) - 2
+                )
                 if diagnostics is not None:
                     samples.update(
                         tokens=result.token_ids.cpu(),
@@ -634,10 +654,14 @@ class Q4ImageSession:
                     "reference_encode",
                     lambda: encode_reference_latent(
                         image_dir,
-                        resize_reference_pixels(rgb, max_short_edge=2048),
+                        prepare_reference_pixels(rgb),
                         device=cuda,
                         seed=seed,
                     ),
+                )
+                edit_details["reference_latent_shape"] = list(ref.shape)
+                edit_details["reference_image_tokens"] = (ref.shape[-2] // 2) * (
+                    ref.shape[-1] // 2
                 )
                 if diagnostics is not None:
                     samples["reference_latent"] = ref.cpu()
@@ -692,6 +716,11 @@ class Q4ImageSession:
             seed=seed,
             width=width,
             height=height,
+            target_latent_shape=list(noise.shape),
+            target_image_tokens=(width // 32) * (height // 32),
+            joint_sequence_length=len(ids)
+            + (width // 32) * (height // 32)
+            + edit_details.get("reference_image_tokens", 0),
             token_ids=ids,
             device=str(cuda),
             decoder="quintic-v1" if edit_decoder == "quintic-v1" else "native",

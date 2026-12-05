@@ -8,7 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional
 
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
+
+from infeream.adapters.h3.reference_geometry import (
+    reference_geometry,
+    validate_reference_target,
+)
 
 
 @contextmanager
@@ -109,16 +114,19 @@ def _validate_edit_output(reference: Path, output: Path) -> None:
 
 
 @contextmanager
-def _open_edit_reference(path: Path) -> Generator[Image.Image]:
+def _open_edit_reference(
+    path: Path, *, target: Optional[tuple[int, int]] = None
+) -> Generator[Image.Image]:
     try:
         image = Image.open(path)
-    except (Image.DecompressionBombError, SyntaxError) as error:
+    except (Image.DecompressionBombError, UnidentifiedImageError, SyntaxError) as error:
         raise ValueError(f"Cannot read reference image {path}: {error}") from error
     with image:
-        if image.size != (512, 512) or image.mode != "RGB":
-            raise ValueError(
-                "The first editing configuration requires a 512-square RGB reference"
-            )
+        if image.mode != "RGB" or getattr(image, "is_animated", False):
+            raise ValueError("Editing requires a single-frame RGB reference")
+        reference_geometry(*image.size)
+        if target is not None:
+            validate_reference_target(*image.size, *target)
         yield image
 
 

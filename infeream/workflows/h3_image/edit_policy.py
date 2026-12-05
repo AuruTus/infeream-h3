@@ -1,4 +1,4 @@
-"""Static admission for the three measured H3 reference-edit target geometries."""
+"""Static admission for H3 reference-edit geometry and precision profiles."""
 
 import sys
 from threading import current_thread, main_thread
@@ -24,17 +24,25 @@ def validate_edit_policy(
     packed_cache_mib: int,
 ) -> None:
     """Validate resolved settings; dynamic allocator admission stays with the renderer."""
-    if width != height or width not in EDIT_TARGET_SIZES:
-        raise ValueError("Q4 editing targets must be 512, 1024 or 2048 pixels square")
+    if width * height > 2048**2:
+        raise ValueError("Editing exceeds the capped profile pixel budget")
+    if fc1_precision == "tf32_first_five" and (
+        width != height or width not in EDIT_TARGET_SIZES
+    ):
+        raise ValueError(
+            "Five-step FC1 edit targets must be 512, 1024 or 2048 pixels square"
+        )
     if not cap_mib or cap_mib < 0:
         raise ValueError("Reference editing requires an explicit native allocator cap")
     if fc1_precision not in ("fp32_highest", "tf32_first_five"):
         raise ValueError("Unknown FC1 precision policy")
-    if width == 512 and fc1_precision == "fp32_highest":
+    if (width, height) == (512, 512) and fc1_precision == "fp32_highest":
         return  # Preserve all previously supported 512-square edit configurations.
-    expected_cap = 5120 if width == 512 else 6144
+    expected_cap = 5120 if (width, height) == (512, 512) else 6144
     if cap_mib != expected_cap:
-        raise ValueError(f"This {width}-square edit requires a {expected_cap} MiB cap")
+        raise ValueError(
+            f"This {width}x{height} edit requires a {expected_cap} MiB cap"
+        )
     if (
         dit_dtype != "fp32"
         or dit_slots != 1
@@ -46,7 +54,7 @@ def validate_edit_policy(
         or packed_cache_mib != 0
     ):
         raise ValueError(
-            "The qualified edit profile requires FP32, one whole-block dense slot, "
+            "The capped edit profile requires FP32, one whole-block dense slot, "
             "256-row FFN, unchunked attention, one 8 MiB host buffer and zero packed cache"
         )
 

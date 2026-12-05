@@ -95,7 +95,7 @@ def test_worker_exit_and_receipt_preserved(tmp_path, monkeypatch, capsys, code):
     assert json.loads(capsys.readouterr().out) == receipt
 
 
-@pytest.mark.parametrize("size,denoiser", [(768, "q4"), (512, "q8")])
+@pytest.mark.parametrize("size,denoiser", [(767, "q4"), (512, "q8")])
 def test_invalid_edit_is_refused_before_execute(tmp_path, monkeypatch, size, denoiser):
     config = manifest(tmp_path, size=size, edit=True, denoiser=denoiser)
     output = tmp_path / "out.png"
@@ -112,7 +112,7 @@ def test_invalid_reference_preserves_output(tmp_path):
     Image.new("L", (512, 512)).save(tmp_path / "reference.png")
     output = tmp_path / "out.png"
     output.write_bytes(b"previous")
-    with pytest.raises(api.RequestError, match="512-square RGB"):
+    with pytest.raises(api.RequestError, match="RGB"):
         api.execute(api.plan(*api.load_config(config)))
     assert output.read_bytes() == b"previous"
 
@@ -227,3 +227,40 @@ def test_manifest_cannot_discard_direct_flags(tmp_path):
     with pytest.raises(SystemExit) as exc:
         cli.main(["plan", "--config", str(manifest(tmp_path)), "--prompt", "ignored"])
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("edit", [True, False])
+@pytest.mark.parametrize(
+    "width,height,megapixels,tokens",
+    [(1280, 960, 1.2288, 1200), (1920, 1440, 2.76, 2700)],
+)
+def test_rectangular_plan(tmp_path, capsys, edit, width, height, megapixels, tokens):
+    args = [
+        "plan",
+        "--json",
+        "--pack",
+        str(tmp_path / "pack"),
+        "--prompt",
+        "boat",
+        "--output",
+        str(tmp_path / "boat.png"),
+    ]
+    if edit:
+        source = tmp_path / "source.png"
+        Image.new("RGB", (200, 150)).save(source)
+        args += ["--reference-image", str(source)]
+    cli.main([*args, "--width", str(width), "--height", str(height)])
+    explicit = json.loads(capsys.readouterr().out)
+    cli.main(
+        [
+            *args,
+            "--megapixels",
+            str(megapixels),
+            *([] if edit else ["--aspect-ratio", "1.333333"]),
+        ]
+    )
+    mp = json.loads(capsys.readouterr().out)
+    assert explicit["request"] == mp["request"]
+    assert mp["geometry_estimate"]["target_tokens"] == tokens
+    assert mp["budget"]["allocator_cap_mib"] == (6144 if edit else 4096)
+    assert mp["resolution_selection"]["actual_megapixels"] == width * height / 1_000_000

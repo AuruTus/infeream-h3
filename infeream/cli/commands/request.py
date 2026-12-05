@@ -14,6 +14,7 @@ from infeream.application.contracts import (
     RequestSpec,
     ResourceBudget,
 )
+from infeream.application.resolution import ResolvedResolution, select_resolution
 
 
 def add_fc1_option(parser: argparse.ArgumentParser) -> None:
@@ -37,14 +38,25 @@ def arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--prompt")
     parser.add_argument("--output", type=Path, help="Destination PNG")
-    parser.add_argument(
-        "--reference-image", type=Path, help="One 512-square RGB edit reference"
-    )
+    parser.add_argument("--reference-image", type=Path, help="One RGB edit reference")
     parser.add_argument(
         "--size",
         type=int,
-        choices=(512, 1024, 2048),
         help="Square target size (default 512)",
+    )
+    parser.add_argument(
+        "--width", type=int, help="Exact output width in pixels (requires --height)"
+    )
+    parser.add_argument(
+        "--height", type=int, help="Exact output height in pixels (requires --width)"
+    )
+    parser.add_argument(
+        "--megapixels", type=float, help="Decimal megapixels before model alignment"
+    )
+    parser.add_argument(
+        "--aspect-ratio",
+        type=float,
+        help="Width divided by height for megapixel generation (default 1)",
     )
     parser.add_argument("--seed", type=int)
     parser.add_argument("--denoiser", choices=("q4", "q8"))
@@ -55,14 +67,21 @@ def arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _resolve(args: argparse.Namespace) -> ExecutionPlan:
+def _resolve(
+    args: argparse.Namespace,
+) -> tuple[ExecutionPlan, ResolvedResolution | None]:
     from infeream.api import load_config, plan
 
+    resolution = None
     direct = (
         "prompt",
         "output",
         "reference_image",
         "size",
+        "width",
+        "height",
+        "megapixels",
+        "aspect_ratio",
         "seed",
         "denoiser",
         "decoder",
@@ -76,20 +95,26 @@ def _resolve(args: argparse.Namespace) -> ExecutionPlan:
     else:
         if args.prompt is None or args.output is None:
             raise ValueError("--pack requires --prompt and --output")
-        size = args.size or 512
+        resolution = select_resolution(
+            size=args.size,
+            width=args.width,
+            height=args.height,
+            megapixels=args.megapixels,
+            aspect_ratio=args.aspect_ratio,
+            reference_image=args.reference_image,
+        )
         request = RequestSpec(
             pack=args.pack,
             prompt=args.prompt,
             output=args.output,
-            width=size,
-            height=size,
+            width=resolution.width,
+            height=resolution.height,
             seed=2026 if args.seed is None else args.seed,
             denoiser=args.denoiser or "q4",
             reference_image=args.reference_image,
         )
+        small_square = (request.width, request.height) == (512, 512)
         if args.reference_image is None:
-            if size != 512:
-                raise ValueError("The direct generation profile requires --size 512")
             policy = ExecutionPolicy(
                 dit_dtype="bf16",
                 block_row_chunk=512,
@@ -97,14 +122,14 @@ def _resolve(args: argparse.Namespace) -> ExecutionPlan:
                 dit_partition="attention-ffn",
                 qwen_placement="projection",
             )
-            cap = 2048
+            cap = 2048 if small_square else 4096
         else:
             policy = ExecutionPolicy(
                 dit_dtype="fp32", block_row_chunk=256, qwen_placement="projection"
             )
             cap = (
                 5120
-                if size == 512
+                if small_square
                 and getattr(args, "fc1_precision", None) == "tf32_first_five"
                 else 6144
             )
@@ -113,15 +138,23 @@ def _resolve(args: argparse.Namespace) -> ExecutionPlan:
             policy = replace(policy, decoder=args.decoder)
     if hasattr(args, "fc1_precision"):
         policy = replace(policy, fc1_precision=args.fc1_precision)
-    return plan(request, policy, budget)
+    return plan(request, policy, budget), resolution
 
 
 def plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    selected = _resolve(args)
+    selected, resolution = _resolve(args)
     if args.json:
         print(
             json.dumps(
-                {**asdict(selected), "assessment": asdict(selected.assessment)},
+                {
+                    **asdict(selected),
+                    "assessment": asdict(selected.assessment),
+                    **(
+                        {"resolution_selection": asdict(resolution)}
+                        if resolution
+                        else {}
+                    ),
+                },
                 indent=2,
                 default=str,
             )
@@ -144,10 +177,13 @@ def plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from infeream.api import execute
 
-    selected = _resolve(args)
+    selected, resolution = _resolve(args)
     result = execute(selected)
     if args.json:
-        print(json.dumps(result.report, indent=2, default=str))
+        report = result.report
+        if resolution is not None:
+            report["resolution_selection"] = asdict(resolution)
+        print(json.dumps(report, indent=2, default=str))
     else:
         print(f"{result.outcome}: {selected.request.output}")
         if result.observed_policy:

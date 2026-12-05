@@ -104,7 +104,7 @@ def test_real_edit_worker_refuses_invalid_reference_before_cuda(
 ) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     ref = tmp_path / "source.png"
-    Image.new("RGB", (1024, 1024)).save(ref)
+    Image.new("L", (1024, 1024)).save(ref)
     output = tmp_path / "edit.png"
     args = {
         "prompt": "Edit <Picture 1>.",
@@ -120,7 +120,7 @@ def test_real_edit_worker_refuses_invalid_reference_before_cuda(
     result = run_isolated_edit(args, 6144)
     assert result["worker_returncode"] == 2
     assert result["error_type"] == "ValueError"
-    assert "512-square RGB reference" in result["error"]
+    assert "RGB" in result["error"]
     assert result["fc1_dispatch"] is None
     assert result["target_rgb_sha256"] is None
     assert not output.exists()

@@ -19,7 +19,7 @@ from typing import Optional
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = {"benchmarks", "research", "scripts", "tests"}
+TOOLS = {"comfyui", "benchmarks", "research", "scripts", "tests"}
 CONSOLE_SCRIPTS = {"infeream": "infeream.cli:main"}
 RETIRED_MODULES = {
     "infeream/__main__.py",
@@ -64,6 +64,8 @@ ALLOWED = {
 }
 # Importing either of these declarations also executes its namespace initializers.
 METADATA = {
+    "infeream.adapters.h3.geometry",
+    "infeream.adapters.h3.reference_geometry",
     "infeream.adapters",
     "infeream.adapters.h3",
     "infeream.adapters.h3.assets",

@@ -26,6 +26,7 @@ from infeream.application.contracts import (
 from infeream.workflows.h3_image import _validate_request
 from infeream.workflows.h3_image.edit_policy import validate_edit_policy
 from infeream.workflows.h3_image.request import run_request
+from infeream.workflows.h3_image.resource_geometry import estimate_geometry
 
 
 def options(policy):
@@ -120,11 +121,28 @@ def plan(
         raise UnsupportedConfiguration(
             "Editing requires explicit capped Q4 CUDA DAG with projection Qwen"
         )
+    source_size = None
+    reference_canvas = (1024, 1024) if edit else None
     if request.reference_image is not None:
-        from infeream.workflows.h3_image.artifacts import _validate_edit_output
+        from infeream.adapters.h3.reference_geometry import reference_geometry
+        from infeream.workflows.h3_image.artifacts import (
+            _open_edit_reference,
+            _validate_edit_output,
+        )
 
         try:
             _validate_edit_output(request.reference_image, request.output)
+            # Offline manifest plans may precede asset installation. The capped
+            # worker always reopens and validates the actual input before CUDA.
+            if request.reference_image.is_file():
+                with _open_edit_reference(
+                    request.reference_image, target=(request.width, request.height)
+                ) as source:
+                    source_size = source.size
+                    canvas = reference_geometry(*source_size)
+                    reference_canvas = (canvas.width, canvas.height)
+        except OSError as exc:
+            raise AssetError(str(exc)) from exc
         except ValueError as exc:
             raise RequestError(str(exc)) from exc
     if p.reference_rgb_sha256 is not None and (
@@ -278,7 +296,65 @@ def plan(
         raise UnsupportedConfiguration(
             "Incompatible query rows, dense slots or partition"
         )
-    return ExecutionPlan(request, requested, b, p if p.mode == "explicit" else None)
+    standard_buffers = (
+        p.mode == "explicit"
+        and p.execution == "dag"
+        and p.unpack == "cuda"
+        and p.dit_slots == 1
+        and p.host_buffers == 1
+        and p.chunk_mib == 8
+        and p.packed_cache_mib == 0
+        and p.qwen_placement == "projection"
+    )
+    standard_profile = standard_buffers and (
+        (
+            edit
+            and p.dit_dtype == "fp32"
+            and p.dit_partition == "block"
+            and p.block_row_chunk == 256
+            and p.attention_query_rows == 0
+        )
+        or (
+            not edit
+            and p.dit_dtype == "bf16"
+            and p.dit_partition == "attention-ffn"
+            and p.block_row_chunk == 512
+            and p.attention_query_rows == 4096
+        )
+    )
+    geometry = (
+        estimate_geometry(
+            request.width,
+            request.height,
+            request.prompt,
+            reference_canvas=reference_canvas,
+            source_size=source_size,
+        )
+        if standard_profile
+        else None
+    )
+    rectangular = request.width != request.height
+    if rectangular and p.mode == "explicit" and geometry is None:
+        raise UnsupportedConfiguration(
+            "Rectangular rendering requires its capped product profile"
+        )
+    check_estimate = rectangular or (
+        edit and (request.width, request.height) != (512, 512)
+    )
+    if (
+        check_estimate
+        and geometry is not None
+        and (
+            b.allocator_cap_mib is None
+            or geometry.estimated_peak_bytes > b.allocator_cap_mib << 20
+        )
+    ):
+        raise UnsupportedConfiguration(
+            "Image workload estimate exceeds the native allocator budget"
+        )
+    return ExecutionPlan(
+        request, requested, b, p if p.mode == "explicit" else None, geometry
+    )
 
 
 class LegacyRenderer(Protocol):

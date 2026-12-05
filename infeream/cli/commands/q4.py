@@ -38,7 +38,7 @@ def arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         action="append",
         default=argparse.SUPPRESS,
-        help="single 512-square RGB source for a 512, 1024 or 2048 square Q4 edit (requires PYTORCH_ALLOC_CONF=expandable_segments:True)",
+        help="single RGB source for a capped Q4 edit (requires PYTORCH_ALLOC_CONF=expandable_segments:True)",
     )
     parser.add_argument("--width", type=int, default=512)
     parser.add_argument("--height", type=int, default=512)

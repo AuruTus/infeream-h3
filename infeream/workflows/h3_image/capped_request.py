@@ -6,6 +6,7 @@ from pathlib import Path
 import torch
 
 from infeream.adapters.h3.request_phases import EDIT_PHASE_ORDERS, TEXT_PHASES
+from infeream.planning.cost import budget_mib
 from infeream.planning.q4_calibration import local_pack_identity, runtime_digest
 from infeream.runtime.cuda_allocator import NativeAllocatorLimit
 from infeream.workflows.h3_image.artifacts import (
@@ -45,7 +46,9 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
     if reference is not None:
         _validate_edit_output(Path(reference), Path(arguments["output"]))
         # Header only. The session validates the reopened image it actually decodes.
-        with _open_edit_reference(reference):
+        with _open_edit_reference(
+            reference, target=(arguments["width"], arguments["height"])
+        ):
             pass
     identity = _render_identity(arguments)
     if reference is not None:
@@ -63,7 +66,8 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
         }
         policy = arguments.get("fc1_precision", "fp32_highest")
         if (
-            arguments["width"] != 512 or policy == "tf32_first_five"
+            (arguments["width"], arguments["height"]) != (512, 512)
+            or policy == "tf32_first_five"
         ) and limit.requested_mib != cap_mib:
             return {
                 "completion_status": "refused",
@@ -80,6 +84,29 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
             identity=identity,
             auto=True,
             edit_budget=edit_budget,
+        )
+    elif arguments["width"] != arguments["height"]:
+        limit = NativeAllocatorLimit.install(cap_mib)
+        free, total = torch.cuda.mem_get_info(limit.device)
+        try:
+            available = budget_mib(free, total, cap_mib)
+        except ValueError:
+            available = 0
+        if available < cap_mib:
+            return {
+                "completion_status": "refused",
+                "error": "Available CUDA memory cannot admit the rectangular generation cap",
+                "width": arguments["width"],
+                "height": arguments["height"],
+                "allocator_cap_requested_mib": cap_mib,
+                "free_device_bytes_at_admission": free,
+                "available_after_headroom_mib": available,
+                "enforced_mib": limit.requested_mib,
+                "render_identity": identity,
+                "allocator_limit": None,
+            }
+        return _render_with_limit(
+            render, arguments, limit, identity=identity, auto=True
         )
     else:
         limit = NativeAllocatorLimit.install(cap_mib)

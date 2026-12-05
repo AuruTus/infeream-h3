@@ -11,7 +11,7 @@ from PIL import Image
 from tokenizers import Tokenizer
 from torch import Tensor
 
-from infeream.adapters.h3.reference_pixels import resize_reference_pixels
+from infeream.adapters.h3.reference_pixels import prepare_reference_pixels
 from infeream.adapters.h3.vision_weights import stream_vision
 from infeream.module.encoders.conditioner import media_positions
 from infeream.module.encoders.vision import VisionConfig
@@ -117,7 +117,12 @@ def encode_edit_conditioning(
     witness: Optional[Callable[[str, Tensor], None]] = None,
 ) -> EditConditioning:
     pixels = (
-        resize_reference_pixels(rgb, max_short_edge=1024).clamp(0, 1).mul_(2).sub_(1)
+        prepare_reference_pixels(
+            rgb, alignment=vision.patch_size * vision.spatial_merge_size
+        )
+        .clamp(0, 1)
+        .mul_(2)
+        .sub_(1)
     )
     height, width = (n // vision.patch_size for n in pixels.shape[-2:])
     presentation = prepare_edit_presentation(
