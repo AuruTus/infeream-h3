@@ -227,15 +227,25 @@ class InfereamH3Edit(_H3Outputs):
         del inputs["aspect_ratio"]
         options = _catalog()["reference_edit"]
         details = {
-            "tooltip": "Implemented options include experimental profiles. The CLI plan checks this geometry and budget. Set a reviewed receipt and device profile to check exact qualification in runtime_report."
+            "tooltip": "The CLI checks support and static memory admission for this combination. A reviewed receipt and device profile verify numerical qualification for the exact fixture in runtime_report."
         }
         return {
             "required": {
                 "reference_image": ("IMAGE",),
                 **inputs,
-                "denoiser": (options["denoisers"], details),
+                "denoiser": (
+                    options["denoisers"],
+                    {
+                        "tooltip": "Q8 editing quality is pending review. In the 1920 × 1440 teapot fixture, Q8 also recolored a separate tabletop object."
+                    },
+                ),
                 "fc1_precision": (options["precisions"], details),
-                "decoder": (options["decoders"], details),
+                "decoder": (
+                    options["decoders"],
+                    {
+                        "tooltip": "Native and legacy-v1 use standard assembly. Quintic-v1 uses the historical 512 × 512 assembly. Quintic-v2 also supports rectangular targets and uses v1 at 512 × 512."
+                    },
+                ),
             }
         }
 

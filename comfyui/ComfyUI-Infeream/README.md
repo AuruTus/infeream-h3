@@ -18,7 +18,7 @@ Generate accepts a prompt, seed, denoiser and resolution. Select **explicit** to
 
 Dropdowns come from the installed CLI’s capability catalog. A choice indicates implementation support. The node calls the CPU planner for the exact combination before rendering. Inspect the report’s `capability` field for qualification and static admission. To check a combination independently, run `infeream plan --json` with the same request. The CUDA worker enforces the selected allocator cap during execution.
 
-To check a reviewed receipt automatically, set both environment variables when starting ComfyUI. Use the exact GPU, PyTorch, CUDA and driver profile of the intended device. The node verifies the resolved request and model content in the CLI before it runs. A matching receipt sets `capability.qualified` to true. A mismatch leaves an implemented request available and lists the reasons in `capability.missing_qualification`. Normal node renders have diagnostics disabled.
+To check a reviewed receipt automatically, set both environment variables when starting ComfyUI. Use the exact GPU, PyTorch, CUDA and driver profile of the intended device. The node verifies the resolved request and model content in the CLI before it runs. A matching numerical receipt sets `capability.qualified` to true for its fixture. Q8 editing quality is pending review. On the 1920 × 1440 teapot fixture, Q8 changed the color of another tabletop object as well as the teapot. A mismatch leaves an implemented request available and lists the reasons in `capability.missing_qualification`. Normal node renders have diagnostics disabled.
 
 ```bash
 export INFEREAM_H3_QUALIFICATION_RECEIPT=/absolute/path/to/reviewed-receipt.json
