@@ -14,6 +14,17 @@ Width and height must be positive multiples of 32, at most 4096 on either edge a
 
 Q8 edits stream their wider packed weights through one FP32 dense block slot. The budget model accounts for staging, joint sequence activations, reference geometry and VAE assembly. TF32 first five changes the FC1 gate/value projection in steps 1–5 in an isolated worker. FC2 and step 6 retain FP32 highest. Quintic-v2 uses normalized overlap weights on aligned rectangular tiles and delegates its 512² output to the frozen quintic-v1 path. Both use the model pack’s VAE. Native and legacy-v1 select the standard edit assembly.
 
+## R5 installed-wheel results
+
+The wheel from H3 `cc404e80a36fabd5dbf2f367ddf558aacd610d6b` used Core `6f7c86be2fac3bb5e83330f4ab7c12f5a246a52b`, PyTorch 2.14.0+cu130 and an 8 GiB RTX 4060 Ti. Each row used the same 768 × 576 teapot reference, seed 2026 and standard decoder. PSNR compares the published RGB8 output with the Q4 FP32 edit at the same size.
+
+| Target | Q4 exact / TF32 cap | Q8 exact cap | Peak reserved (all three) | TF32 PSNR | Q8 PSNR |
+|---|---:|---:|---:|---:|---:|
+| 1280 × 960 | 6144 MiB | 3072 MiB | 2262 MiB | 62.28 dB | 33.83 dB |
+| 1920 × 1440 | 6144 MiB | 3584 MiB | 2570 MiB | 68.01 dB | 27.89 dB |
+
+Both Q4 FP32 baselines matched their frozen RGB8 hashes. The rectangular TF32 and Q8 choices have trained execution and numerical comparisons on this fixture. Product-wide quality tolerances remain open. All three profiles recolored a separate tabletop object at 1920 × 1440. At 512² Quintic v2 reproduced v1's FP32 decoder pixels and the frozen boat RGB8 hash. At 1280 × 960 an independent float64 assembly of all 35 trained tiles agreed with the v2 decoder within 2.78 × 10⁻⁷ per color value. The separate ComfyUI Generate node reproduced the Q4 and Q8 512² RGB8 fixtures from the installed CLI.
+
 ## Earlier installed-wheel qualification
 
 The installed H3 CLI built from `7844457c14b6b93366e6c836dc30554d3a628f28` published RGB PNGs at both rectangular sizes on an 8 GiB RTX 4060 Ti. The ComfyUI node then used the wheel built from `b6447cd0d82d5cace2298f9b8f50a12ea249d561` for Q8 generation and Q4 editing at both sizes. The returned IMAGE tensors matched the published RGB8 hashes. All eight requests completed with zero allocator retries and zero OOMs.
