@@ -1,6 +1,6 @@
 {
   "repository": "AuruTus/infeream",
-  "commit": "6f7c86be2fac3bb5e83330f4ab7c12f5a246a52b",
+  "commit": "16304cac9b890f441e4836c21bc1ceca840fffd1",
   "roots": [
     "infeream.api",
     "infeream.cli",
