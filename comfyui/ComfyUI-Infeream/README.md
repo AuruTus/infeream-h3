@@ -18,6 +18,18 @@ Generate accepts a prompt, seed, denoiser and resolution. Select **explicit** to
 
 Dropdowns come from the installed CLI’s capability catalog. A choice indicates implementation support. The node calls the CPU planner for the exact combination before rendering. Inspect the report’s `capability` field for qualification and static admission. To check a combination independently, run `infeream plan --json` with the same request. The CUDA worker enforces the selected allocator cap during execution.
 
+To check a reviewed receipt automatically, set both environment variables when starting ComfyUI. Use the exact GPU, PyTorch, CUDA and driver profile of the intended device. The node verifies the resolved request and model content in the CLI before it runs. A matching receipt sets `capability.qualified` to true. A mismatch leaves an implemented request available and lists the reasons in `capability.missing_qualification`. Normal node renders have diagnostics disabled.
+
+```bash
+export INFEREAM_H3_QUALIFICATION_RECEIPT=/absolute/path/to/reviewed-receipt.json
+export INFEREAM_H3_DEVICE_PROFILE='your exact GPU and software profile'
+infeream capabilities --task text_to_image --pack "$INFEREAM_H3_PACK" \
+  --denoiser q4 --precision bf16 --decoder native --width 512 --height 512 \
+  --seed 31001 --prompt "A small red boat on a quiet lake." \
+  --qualification-receipt "$INFEREAM_H3_QUALIFICATION_RECEIPT" \
+  --device-profile "$INFEREAM_H3_DEVICE_PROFILE" --json
+```
+
 **Migrating a saved workflow.** The original **Infeream H3 Generate / Edit** mapping retains its inputs and widget order. For text generation, copy the prompt, seed, resolution, ratio and denoiser to Generate. For editing, reconnect the reference image and copy the prompt, seed, resolution, denoiser, FC1 precision and decoder to Edit. The old aspect-ratio widget applied only to text generation. Reconnect the image and runtime report outputs in the same order.
 
 ## Distribution
