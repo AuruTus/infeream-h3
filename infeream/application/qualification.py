@@ -10,7 +10,6 @@ from pathlib import Path
 from infeream.adapters.h3.assets import denoiser_filename
 from infeream.application.contracts import ExecutionPlan, RequestSpec
 from infeream.planning.q4_calibration import runtime_digest
-from infeream.workflows.h3_image.artifacts import _open_edit_reference, _rgb_digest
 
 
 def pack_content_sha256(request: RequestSpec) -> str:
@@ -120,6 +119,11 @@ def qualification_gaps(
         return mismatches
     ref_hash = ref_size = None
     if r.reference_image is not None:
+        from infeream.workflows.h3_image.artifacts import (
+            _open_edit_reference,
+            _rgb_digest,
+        )
+
         with _open_edit_reference(
             r.reference_image, target=(r.width, r.height)
         ) as reference:
