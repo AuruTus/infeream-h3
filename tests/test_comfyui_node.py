@@ -107,13 +107,26 @@ if os.getenv("BAD_JSON"):
 if os.getenv("NON_OBJECT"):
     print("[]")
     sys.exit()
-if args[0] == "capabilities":
+if args[0] == "capabilities" and "--qualification-receipt" in args:
+    passed = not os.getenv("RECEIPT_MISMATCH")
+    print(json.dumps({"qualified": passed, "supported": True, "admission":"eligible",
+                      "qualification_receipt": args[args.index("--qualification-receipt")+1] if passed else None,
+                      "missing_qualification": [] if passed else ["Qualification identity differs in seed."]}))
+elif args[0] == "capabilities":
     print(json.dumps({"tasks": {
         "text_to_image": {"denoisers": ["q8"], "precisions": ["bf16"], "decoders": ["native"]},
         "reference_edit": {"denoisers": ["q8"], "precisions": ["fp32_highest"],
                            "decoders": ["quintic-v2", "legacy-v1"]}}}))
 elif args[0] == "plan":
-    print(json.dumps({"request": {"width": 64, "height": 32}, "capability": {"qualified": False}}))
+    def get(key, default=None):
+        return args[args.index(key)+1] if key in args else default
+    request = {"width":64, "height":32,"prompt": next(a[9:] for a in args if a.startswith("--prompt=")),
+               "pack":get("--pack"), "seed":int(get("--seed")), "denoiser":get("--denoiser"),
+               "reference_image":get("--reference-image")}
+    policy = {"decoder":get("--decoder","native"),"fc1_precision":get("--fc1-precision","fp32_highest"),
+              "dit_dtype":"fp32" if request["reference_image"] else "bf16","device":"cuda"}
+    print(json.dumps({"request":request,"selected_policy":policy,"capability":{"qualified":False},
+                      "budget":{"allocator_cap_mib":3072}}))
 else:
     from PIL import Image
     def arg(name):
@@ -387,3 +400,49 @@ def test_split_nodes_with_installed_cli(tmp_path, monkeypatch):
             aspect_ratio=1,
             denoiser="q4",
         )
+
+
+@pytest.mark.parametrize("editing,match", [(False, True), (True, False)])
+def test_optional_receipt_checks_exact_plan_and_reports_evidence(
+    adapter, monkeypatch, tmp_path, editing, match
+):
+    receipt = tmp_path / "reviewed.json"
+    receipt.write_text("{}")
+    monkeypatch.setenv("INFEREAM_H3_QUALIFICATION_RECEIPT", str(receipt))
+    monkeypatch.setenv("INFEREAM_H3_DEVICE_PROFILE", "fixture profile")
+    if not match:
+        monkeypatch.setenv("RECEIPT_MISMATCH", "1")
+    _, result = render(
+        adapter,
+        reference_image=torch.zeros(1, 5, 7, 3) if editing else None,
+        resolution_mode="megapixels",
+    )
+    (_, plan), (_, check), (_, run) = calls()
+    assert [plan[0], check[0], run[0]] == ["plan", "capabilities", "run"]
+    assert "--width" not in plan and check[check.index("--width") + 1] == "64"
+    assert check[check.index("--precision") + 1] == (
+        "fp32_highest" if editing else "bf16"
+    )
+    assert check[check.index("--task") + 1] == (
+        "reference_edit" if editing else "text_to_image"
+    )
+    assert ("--reference-image" in check) == editing
+    assert (
+        '--prompt=--quiet; "on shell"' in check
+        and check[check.index("--seed") + 1] == "123"
+    )
+    assert "--device-profile=fixture profile" in check
+    assert check[check.index("--allocator-cap-mib") + 1] == "3072"
+    capability = json.loads(result)["capability"]
+    assert capability["qualified"] == match
+    assert capability["qualification_receipt"] == (str(receipt) if match else None)
+    assert bool(capability["missing_qualification"]) != match
+
+
+def test_receipt_requires_device_profile(adapter, tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "INFEREAM_H3_QUALIFICATION_RECEIPT", str(tmp_path / "receipt.json")
+    )
+    with pytest.raises(ValueError, match="Set both"):
+        render(adapter)
+    assert not Path(os.environ["CALL_LOG"]).exists()

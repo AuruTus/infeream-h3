@@ -74,6 +74,48 @@ class _H3Outputs:
     RETURN_NAMES = ("image", "runtime_report")
 
 
+def _check_receipt(config: RuntimeConfig, selected: dict, work: Path) -> dict:
+    request = selected["request"]
+    policy = selected["selected_policy"]
+    reference = request.get("reference_image")
+    precision = policy["fc1_precision"] if reference else policy["dit_dtype"]
+    args = [
+        "capabilities",
+        "--task",
+        "reference_edit" if reference else "text_to_image",
+        "--pack",
+        request["pack"],
+        f"--prompt={request['prompt']}",
+        "--seed",
+        str(request["seed"]),
+        "--denoiser",
+        request["denoiser"],
+        "--precision",
+        precision,
+        "--decoder",
+        policy["decoder"],
+        "--width",
+        str(request["width"]),
+        "--height",
+        str(request["height"]),
+        "--device",
+        policy["device"],
+        "--allocator-cap-mib",
+        str(selected["budget"]["allocator_cap_mib"]),
+        "--qualification-receipt",
+        str(config.qualification_receipt),
+        f"--device-profile={config.device_profile}",
+    ]
+    if reference:
+        args += ["--reference-image", reference]
+    checked = invoke(config, args, work)
+    if not checked["supported"] or checked["admission"] == "rejected":
+        raise ValueError(
+            "H3 rejected the resolved profile: " + ", ".join(checked["reasons"])
+        )
+    return checked
+
+
 def _render(
     prompt: str,
     seed: int,
@@ -127,6 +169,8 @@ def _render(
         w, h = request.get("width"), request.get("height")
         if any(type(dim) is not int or dim <= 0 for dim in (w, h)):
             raise RuntimeError("The H3 plan returned invalid output dimensions.")
+        if config.qualification_receipt is not None:
+            selected["capability"] = _check_receipt(config, selected, work)
         report = invoke(
             config, ["run", *args, "--width", str(w), "--height", str(h)], work
         )
@@ -183,7 +227,7 @@ class InfereamH3Edit(_H3Outputs):
         del inputs["aspect_ratio"]
         options = _catalog()["reference_edit"]
         details = {
-            "tooltip": "Implemented options include experimental profiles. The CLI plan checks this geometry and budget. See runtime_report for exact qualification evidence."
+            "tooltip": "Implemented options include experimental profiles. The CLI plan checks this geometry and budget. Set a reviewed receipt and device profile to check exact qualification in runtime_report."
         }
         return {
             "required": {
