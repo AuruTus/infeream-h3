@@ -6,7 +6,7 @@
 
 Infeream H3 brings Infeream’s single-GPU streaming runtime to the MiniMax H3 model family. Its first integration, **H3 Image**, generates images from text and edits a single reference. The runtime streams weights through reusable GPU buffers and schedules the encoders, six sampling steps and decoder.
 
-Generate with Q4 or Q8, or edit one RGB image with Q4. Select exact dimensions such as 1280 × 960 and 1920 × 1440, or choose a megapixel target. The CLI checks aligned geometry and estimates memory before rendering. See the [support matrix](docs/support-matrix.md) for profiles and qualification.
+Generate with Q4 or Q8, or edit one RGB image with either denoiser. Select exact dimensions such as 1280 × 960 and 1920 × 1440, or choose a megapixel target. The CLI checks aligned geometry and estimates memory before rendering. See the [support matrix](docs/support-matrix.md) for profiles and qualification.
 
 ## Quickstart
 
@@ -24,7 +24,7 @@ infeream run --pack "$PACK" --reference-image boat.png --prompt "Make this a bla
 
 For text generation, pair `--megapixels` with a width/height ratio such as `--aspect-ratio 1.333333`. Editing derives the ratio from the reference. Both modes align output to 32 pixels. Choose one geometry option among `--width` and `--height` together, `--megapixels`, or the square `--size` alias. Omitting all three keeps the 512² default.
 
-Use `plan` with the same arguments to check a request on CPU. Add `--json` for a machine-readable report. TOML manifests remain supported through `--config`. [Shell examples](examples/)
+List implemented options with `infeream capabilities --json`. Use `plan` with the same arguments as `run` to check a request on CPU. Add `--json` for a machine-readable report. TOML manifests remain supported through `--config`. [Shell examples](examples/)
 
 Python clients can use `from infeream.api import plan, execute`. The same module exports `Q4ImageSession` and `run_request`.
 

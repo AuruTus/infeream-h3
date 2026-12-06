@@ -47,10 +47,12 @@ from infeream.workflows.h3_image.artifacts import decoded_rgb as decoded_rgb  # 
 from infeream.workflows.h3_image.edit_policy import (
     FC1Precision,
     require_isolated_fc1_worker,
+    validate_decoder,
     validate_edit_policy,
 )
 from infeream.workflows.h3_image.phase_graph import _RequestPhase as _RequestPhase  # noqa: PLC0414
 from infeream.workflows.h3_image.phase_graph import _run_phase_dag, run_edit_phase_dag
+from infeream.workflows.h3_image.resource_geometry import estimate_geometry
 from infeream.workflows.h3_image.sampler import (
     PDD_SIGMAS,
     ImageReference,
@@ -240,31 +242,23 @@ class Q4ImageSession:
             if self._pack is None:
                 raise RuntimeError("Image session is closed")
             _validate_request(prompt, width, height, output)
-            if edit_decoder is not None and (
-                reference_image is None
-                or edit_decoder not in ("legacy-v1", "quintic-v1")
-            ):
-                raise ValueError(
-                    "An edit decoder requires a reference image and a known assembly"
-                )
-            if edit_decoder == "quintic-v1" and (
-                (width, height) != (512, 512)
-                or self._dtype != torch.float32
-                or fc1_precision != "fp32_highest"
-            ):
-                raise ValueError("quintic-v1 requires a 512-square exact FP32 edit")
+            validate_decoder(
+                "native" if edit_decoder is None else edit_decoder,
+                reference_image is not None,
+                width,
+                height,
+            )
             if reference_image is None and fc1_precision != "fp32_highest":
                 raise ValueError("FC1 precision opt-in requires a Q4 reference edit")
             if reference_image is not None:
                 if (
-                    self._denoiser != "q4"
-                    or self._execution != "dag"
+                    self._execution != "dag"
                     or self._pack.encoder.placement != "projection"
                     or self._cache_limit
                     or self._unpack != "cuda"
                 ):
                     raise ValueError(
-                        "Single-reference editing requires a Q4 CUDA DAG with projection-streamed Qwen and prompt caching disabled"
+                        "Single-reference editing requires a CUDA DAG with projection-streamed Qwen and prompt caching disabled"
                     )
                 _validate_edit_output(reference_image, output)
                 fraction = torch.cuda.get_per_process_memory_fraction(self._device)
@@ -290,9 +284,13 @@ class Q4ImageSession:
                     or os.getenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") == "1"
                 ):
                     raise ValueError(
-                        "Q4 FP32 editing requires highest matmul precision outside FC1"
+                        "FP32 editing requires highest matmul precision outside FC1"
                     )
-                if (width, height) != (512, 512) or fc1_precision != "fp32_highest":
+                if (
+                    (width, height) != (512, 512)
+                    or fc1_precision != "fp32_highest"
+                    or self._denoiser == "q8"
+                ):
                     cap_bytes = (
                         fraction
                         * torch.cuda.get_device_properties(self._device).total_memory
@@ -306,6 +304,7 @@ class Q4ImageSession:
                         width,
                         height,
                         fc1_precision=fc1_precision,
+                        denoiser=self._denoiser,
                         cap_mib=cap_mib,
                         dit_dtype=self._dit_dtype,
                         dit_slots=self._dit_slots,
@@ -316,6 +315,24 @@ class Q4ImageSession:
                         chunk_mib=self._chunk_mib,
                         packed_cache_mib=self._packed_cache_mib,
                     )
+                    if self._denoiser == "q8":
+                        with _open_edit_reference(
+                            reference_image, target=(width, height)
+                        ) as image:
+                            canvas = reference_geometry(*image.size)
+                            geometry = estimate_geometry(
+                                width,
+                                height,
+                                prompt,
+                                reference_canvas=(canvas.width, canvas.height),
+                                source_size=image.size,
+                                denoiser=self._denoiser,
+                                decoder=edit_decoder or "native",
+                            )
+                        if geometry.estimated_peak_bytes > cap_mib << 20:
+                            raise ValueError(
+                                "Q8 edit workload estimate exceeds the native allocator budget"
+                            )
                     settings = torch.cuda.memory._snapshot(self._device)[
                         "allocator_settings"
                     ]
@@ -484,6 +501,8 @@ class Q4ImageSession:
         else:
             # The conditioning stage builds the actual multimodal token sequence.
             ids = []
+            qwen_reads_before = resources.encoder.weights.completed_file_read_bytes
+            dit_reads_before = resources.denoiser.completed_file_read_bytes
             request_disk_before, request_guest_before = (
                 process_read_bytes(),
                 guest_reads(),
@@ -573,12 +592,15 @@ class Q4ImageSession:
         def decode(latents: torch.Tensor) -> torch.Tensor:
             def load_and_decode() -> torch.Tensor:
                 codec = load_image_decoder(image_dir, cuda, preallocate_tiles=True)
-                if edit_decoder == "quintic-v1":
+                if edit_decoder in ("quintic-v1", "quintic-v2"):
                     from infeream.workflows.h3_image.edit_decoder import (
                         decode_edit_quintic_v1,
+                        decode_edit_quintic_v2,
                     )
 
-                    return decode_edit_quintic_v1(codec, latents)
+                    if edit_decoder == "quintic-v1":
+                        return decode_edit_quintic_v1(codec, latents)
+                    return decode_edit_quintic_v2(codec, latents)
                 raw = decode_raw_image_latents(codec, latents)
                 del codec
                 # RGB clipping would turn +/-infinity into valid endpoint colors.
@@ -701,6 +723,11 @@ class Q4ImageSession:
             samples["pixels"] = pixels.cpu()
             save_file(samples, diagnostics / "request.safetensors")
         if reference_image is not None:
+            edit_details["gguf_file_read_bytes"] = {
+                "qwen": resources.encoder.weights.completed_file_read_bytes
+                - qwen_reads_before,
+                "dit": resources.denoiser.completed_file_read_bytes - dit_reads_before,
+            }
             disk_after, guest_after = process_read_bytes(), guest_reads()
             edit_details["request_process_storage_read_bytes"] = (
                 disk_after - request_disk_before
@@ -729,7 +756,9 @@ class Q4ImageSession:
             + edit_details.get("reference_image_tokens", 0),
             token_ids=ids,
             device=str(cuda),
-            decoder="quintic-v1" if edit_decoder == "quintic-v1" else "native",
+            decoder=edit_decoder
+            if edit_decoder in ("quintic-v1", "quintic-v2")
+            else "native",
             execution=self._execution,
             dit_slots=self._dit_slots,
             dit_partition=self._dit_partition,
@@ -741,8 +770,8 @@ class Q4ImageSession:
             unpack=self._unpack,
             dit_dtype=self._dit_dtype,
             denoiser=self._denoiser,
-            vae_assembly="quintic-v1"
-            if edit_decoder == "quintic-v1"
+            vae_assembly=edit_decoder
+            if edit_decoder in ("quintic-v1", "quintic-v2")
             else "preallocated",
             dit_rotary=(
                 "scratch-reuse" if self._dtype == torch.bfloat16 else "out-of-place"

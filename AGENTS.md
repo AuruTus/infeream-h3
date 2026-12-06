@@ -1,6 +1,6 @@
 # Working on Infeream H3
 
-Read [the quickstart](README.md) and [profile limits](docs/support-matrix.md). The sole public executable, `infeream`, registers `run`, `plan` and `inspect` in `infeream.cli.router`. Keep argument parsing and presentation in `infeream.cli.commands`. Keep product-specific decoder code with the H3 image workflow. Plan and execute requests through the public Application API. Benchmarks and research tooling belong in the upstream repository.
+Read [the quickstart](README.md) and [profile limits](docs/support-matrix.md). The sole public executable, `infeream`, registers `run`, `plan`, `inspect` and `capabilities` in `infeream.cli.router`. Keep argument parsing and presentation in `infeream.cli.commands`. Synchronize decoder code from the pinned upstream H3 image workflow. Plan and execute requests through the public Application API. Benchmarks and research tooling belong in the upstream repository.
 
 ## Updating upstream
 

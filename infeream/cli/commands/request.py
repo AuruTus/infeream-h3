@@ -7,12 +7,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import get_args
 
+from infeream.api import assess_plan, product_profile
 from infeream.application.contracts import (
+    DECODERS,
     ExecutionPlan,
-    ExecutionPolicy,
     FC1Precision,
     RequestSpec,
-    ResourceBudget,
 )
 from infeream.application.resolution import ResolvedResolution, select_resolution
 
@@ -25,7 +25,7 @@ def add_fc1_option(parser: argparse.ArgumentParser) -> None:
         help=(
             "FP32 FC1 defaults to fp32_highest. Experimental tf32_first_five uses "
             "TF32 on solver steps 1–5 of an explicit capped Q4 reference edit "
-            "with a 512, 1024 or 2048 square target."
+            "with an admitted aligned target."
         ),
     )
 
@@ -60,7 +60,7 @@ def arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--seed", type=int)
     parser.add_argument("--denoiser", choices=("q4", "q8"))
-    parser.add_argument("--decoder", choices=("native", "legacy-v1", "quintic-v1"))
+    parser.add_argument("--decoder", choices=DECODERS)
     add_fc1_option(parser)
     parser.add_argument(
         "--json", action="store_true", help="Emit the machine-readable report"
@@ -113,29 +113,11 @@ def _resolve(
             denoiser=args.denoiser or "q4",
             reference_image=args.reference_image,
         )
-        small_square = (request.width, request.height) == (512, 512)
-        if args.reference_image is None:
-            policy = ExecutionPolicy(
-                dit_dtype="bf16",
-                block_row_chunk=512,
-                attention_query_rows=4096,
-                dit_partition="attention-ffn",
-                qwen_placement="projection",
-            )
-            cap = 2048 if small_square else 4096
-        else:
-            policy = ExecutionPolicy(
-                dit_dtype="fp32", block_row_chunk=256, qwen_placement="projection"
-            )
-            cap = (
-                5120
-                if small_square
-                and getattr(args, "fc1_precision", None) == "tf32_first_five"
-                else 6144
-            )
-        budget = ResourceBudget(allocator_cap_mib=cap)
-        if args.decoder is not None:
-            policy = replace(policy, decoder=args.decoder)
+        policy, budget = product_profile(
+            request,
+            fc1_precision=getattr(args, "fc1_precision", "fp32_highest"),
+            decoder=args.decoder or "native",
+        )
     if hasattr(args, "fc1_precision"):
         policy = replace(policy, fc1_precision=args.fc1_precision)
     return plan(request, policy, budget), resolution
@@ -149,6 +131,7 @@ def plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 {
                     **asdict(selected),
                     "assessment": asdict(selected.assessment),
+                    "capability": asdict(assess_plan(selected)),
                     **(
                         {"resolution_selection": asdict(resolution)}
                         if resolution

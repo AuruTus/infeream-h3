@@ -1,23 +1,20 @@
-# Image profiles
+# Image capabilities
 
-Use Python 3.12 on Linux or WSL with CUDA-enabled PyTorch. The upstream edit measurements used an 8 GiB RTX 4060 Ti. Available device memory at request start determines admission.
+Use Python 3.12 on Linux or WSL with CUDA-enabled PyTorch. Run `infeream capabilities --json` to list implemented choices. Check an individual request with `infeream plan --json`. Its capability assessment separates implementation support, qualification for the exact deployment and fixture, and static memory eligibility. Free device memory and the allocator's enforced limit are checked during execution.
 
-| Task | Target | DiT | Requested native allocator ceiling |
-|---|---|---|---|
-| Q4 or Q8 text-to-image | 512² | BF16 | 2048 MiB |
-| Q4 or Q8 text-to-image | Other admitted aligned targets | BF16 | 4096 MiB |
-| Q4 edit, exact default | 512² | FP32 | 6144 MiB community ceiling |
-| Q4 edit, experimental five-step FC1 | 512² | FP32 | 5120 MiB |
-| Q4 edit, exact or experimental | 1024² or 2048² | FP32 | 6144 MiB |
-| Q4 edit, exact | Other admitted aligned targets | FP32 | 6144 MiB |
+| Task | Packed DiT | Dense precision | Decoder assembly | Geometry | Default native allocator cap |
+|---|---|---|---|---|---|
+| Text-to-image | Q4, Q8 | BF16 | Native | Aligned targets | 2048 MiB at 512², otherwise 4096 MiB |
+| Single-reference edit | Q4 | FP32 highest | Native, legacy-v1, quintic-v2 | Aligned targets | 6144 MiB |
+| Single-reference edit | Q4 | TF32 first five | Native, legacy-v1, quintic-v2 | Aligned targets | 5120 MiB at 512², otherwise 6144 MiB |
+| Single-reference edit | Q8 | FP32 highest | Native, legacy-v1, quintic-v2 | Aligned targets | Geometry-dependent, reported by plan |
+| Single-reference edit | Q4, Q8 | Same edit precisions as above | Quintic-v1 | 512² | Same cap as the corresponding edit |
 
-Product targets include 1280 × 960 and 1920 × 1440. Target width and height are positive multiples of 32, at most 4096 on either edge and at most 4,194,304 pixels. Megapixels use 1,000,000 pixels per unit. The runtime rounds each scaled edge to the nearest aligned value with ties rounded up. The JSON report records the resulting area and absolute relative aspect-ratio deviation. Static admission uses geometry, sequence and tile estimates. Runtime admission enforces the native allocator ceiling.
+Width and height must be positive multiples of 32, at most 4096 on either edge and at most 4,194,304 pixels. Megapixels use 1,000,000 pixels per unit. The runtime rounds each scaled edge to the nearest aligned value with ties rounded up. Supply one RGB reference up to 16,777,216 pixels and a separate PNG output. Preprocessing fits the reference to a 1024-pixel long edge and extends edge pixels for alignment. The edit target keeps the source aspect ratio within alignment rounding.
 
-For editing, supply one RGB image up to 16,777,216 source pixels and a separate PNG output. Preprocessing fits the source to a 1024-pixel long edge and extends edge pixels for alignment. The target may have a different area. The runtime rejects aspect-ratio changes beyond alignment rounding. The native decoder retains the community `legacy-v1` behavior. The alternate `--decoder quintic-v1` is limited to 512² exact edits.
+Q8 edits stream their wider packed weights through one FP32 dense block slot. The budget model accounts for staging, joint sequence activations, reference geometry and VAE assembly. TF32 first five changes the FC1 gate/value projection in steps 1–5 in an isolated worker. FC2 and step 6 retain FP32 highest. Quintic-v2 uses normalized overlap weights on aligned rectangular tiles and delegates its 512² output to the frozen quintic-v1 path. Both use the model pack’s VAE. Native and legacy-v1 select the standard edit assembly.
 
-`--fc1-precision tf32_first_five` changes only the gate/value projection in solver steps 1–5. Step 6 uses exact FP32. The experimental policy remains restricted to 512², 1024² and 2048². Larger targets and the experimental policy require the full profile cap, one dense slot and 256-row FFN chunks. Direct CLI requests select the corresponding cap from the table.
-
-## Installed-wheel qualification
+## Earlier installed-wheel qualification
 
 The installed H3 CLI built from `7844457c14b6b93366e6c836dc30554d3a628f28` published RGB PNGs at both rectangular sizes on an 8 GiB RTX 4060 Ti. The ComfyUI node then used the wheel built from `b6447cd0d82d5cace2298f9b8f50a12ea249d561` for Q8 generation and Q4 editing at both sizes. The returned IMAGE tensors matched the published RGB8 hashes. All eight requests completed with zero allocator retries and zero OOMs.
 

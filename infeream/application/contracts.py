@@ -5,8 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Optional, Union
 
+from infeream.workflows.h3_image.edit_policy import DECODERS as EDIT_ASSEMBLIES
 from infeream.workflows.h3_image.edit_policy import FC1Precision
 from infeream.workflows.h3_image.resource_geometry import GeometryEstimate
+
+DECODERS = EDIT_ASSEMBLIES
 
 
 class InvalidRequest(ValueError):
@@ -17,6 +20,16 @@ class InvalidRequest(ValueError):
 
 class UnsupportedConfiguration(InvalidRequest):
     """Requested execution settings cannot be combined."""
+
+
+class StaticAdmissionError(UnsupportedConfiguration):
+    """The implementation exists but its requested resource budget is insufficient."""
+
+    def __init__(
+        self, message: str, geometry: Optional[GeometryEstimate] = None
+    ) -> None:
+        super().__init__(message)
+        self.geometry = geometry
 
 
 class ExecutionFailure(RuntimeError):

@@ -21,10 +21,15 @@ from infeream.application.contracts import (
     ResourceBudget,
     ResourceExhaustedError,
     RunResult,
+    StaticAdmissionError,
     UnsupportedConfiguration,
 )
 from infeream.workflows.h3_image import _validate_request
-from infeream.workflows.h3_image.edit_policy import validate_edit_policy
+from infeream.workflows.h3_image.edit_policy import (
+    EditBudgetError,
+    validate_decoder,
+    validate_edit_policy,
+)
 from infeream.workflows.h3_image.request import run_request
 from infeream.workflows.h3_image.resource_geometry import estimate_geometry
 
@@ -44,6 +49,41 @@ def options(policy):
         and (k != "fc1_precision" or policy.mode == "explicit")
         and v is not None
     }
+
+
+def reference_dimensions(
+    request: RequestSpec,
+) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
+    """Inspect an available source; offline planning reserves the largest reference canvas."""
+    source_size = None
+    reference_canvas = None
+    if request.reference_image is not None:
+        from infeream.adapters.h3.reference_geometry import (
+            REFERENCE_LONG_EDGE,
+            reference_geometry,
+        )
+        from infeream.workflows.h3_image.artifacts import (
+            _open_edit_reference,
+            _validate_edit_output,
+        )
+
+        try:
+            _validate_edit_output(request.reference_image, request.output)
+            # Offline manifest plans use the largest allowed reference canvas.
+            # Execution replans with the actual source before worker dispatch.
+            reference_canvas = (REFERENCE_LONG_EDGE, REFERENCE_LONG_EDGE)
+            if request.reference_image.is_file():
+                with _open_edit_reference(
+                    request.reference_image, target=(request.width, request.height)
+                ) as source:
+                    source_size = source.size
+                    canvas = reference_geometry(*source_size)
+                    reference_canvas = (canvas.width, canvas.height)
+        except OSError as exc:
+            raise AssetError(str(exc)) from exc
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
+    return source_size, reference_canvas
 
 
 def plan(
@@ -81,29 +121,17 @@ def plan(
         "q8",
     ):
         raise UnsupportedConfiguration("Unsupported execution mode or denoiser")
-    if (
-        p.decoder not in ("native", "legacy-v1", "quintic-v1")
-        or not isinstance(p.device, str)
-        or not re.fullmatch(r"cuda(?::[0-9]+)?", p.device)
-    ):
-        raise UnsupportedConfiguration(
-            "Native H3 rendering requires its native decoder and CUDA device"
-        )
+    if not isinstance(p.device, str) or not re.fullmatch(r"cuda(?::[0-9]+)?", p.device):
+        raise UnsupportedConfiguration("Native H3 rendering requires a CUDA device")
     if p.device != "cuda" and (p.mode != "explicit" or b.allocator_cap_mib is not None):
         raise UnsupportedConfiguration(
             "Capped and selected modes bind the current visible CUDA device"
         )
     edit = request.reference_image is not None
-    if p.decoder != "native" and not edit:
-        raise UnsupportedConfiguration("An edit decoder requires a reference image")
-    if p.decoder == "quintic-v1" and (
-        (request.width, request.height) != (512, 512)
-        or p.fc1_precision != "fp32_highest"
-        or p.dit_dtype not in (None, "fp32")
-    ):
-        raise UnsupportedConfiguration(
-            "quintic-v1 requires a 512-square exact FP32 edit"
-        )
+    try:
+        validate_decoder(p.decoder, edit, request.width, request.height)
+    except ValueError as exc:
+        raise UnsupportedConfiguration(str(exc)) from exc
     if p.fc1_precision not in get_args(FC1Precision):
         raise UnsupportedConfiguration("Unknown FC1 precision policy")
     if p.fc1_precision == "tf32_first_five" and not (edit and p.mode == "explicit"):
@@ -111,44 +139,15 @@ def plan(
             "tf32_first_five requires explicit capped Q4 reference editing"
         )
     if edit and (
-        request.denoiser != "q4"
-        or p.mode != "explicit"
-        or not b.allocator_cap_mib
+        p.mode != "explicit"
         or p.execution != "dag"
         or p.unpack != "cuda"
         or p.qwen_placement not in (None, "projection")
     ):
         raise UnsupportedConfiguration(
-            "Editing requires explicit capped Q4 CUDA DAG with projection Qwen"
+            "Editing requires explicit capped CUDA DAG with projection Qwen"
         )
-    source_size = None
-    reference_canvas = None
-    if request.reference_image is not None:
-        from infeream.adapters.h3.reference_geometry import (
-            REFERENCE_LONG_EDGE,
-            reference_geometry,
-        )
-        from infeream.workflows.h3_image.artifacts import (
-            _open_edit_reference,
-            _validate_edit_output,
-        )
-
-        try:
-            _validate_edit_output(request.reference_image, request.output)
-            # Offline manifest plans use the largest allowed reference canvas.
-            # Execution replans with the actual source before worker dispatch.
-            reference_canvas = (REFERENCE_LONG_EDGE, REFERENCE_LONG_EDGE)
-            if request.reference_image.is_file():
-                with _open_edit_reference(
-                    request.reference_image, target=(request.width, request.height)
-                ) as source:
-                    source_size = source.size
-                    canvas = reference_geometry(*source_size)
-                    reference_canvas = (canvas.width, canvas.height)
-        except OSError as exc:
-            raise AssetError(str(exc)) from exc
-        except ValueError as exc:
-            raise RequestError(str(exc)) from exc
+    source_size, reference_canvas = reference_dimensions(request)
     if p.reference_rgb_sha256 is not None and (
         not isinstance(p.reference_rgb_sha256, str)
         or not re.fullmatch(r"[a-f0-9]{64}", p.reference_rgb_sha256)
@@ -205,6 +204,7 @@ def plan(
                     request.width,
                     request.height,
                     fc1_precision=p.fc1_precision,
+                    denoiser=request.denoiser,
                     cap_mib=b.allocator_cap_mib,
                     dit_dtype=dit_dtype,
                     dit_slots=dit_slots,
@@ -215,6 +215,8 @@ def plan(
                     chunk_mib=p.chunk_mib,
                     packed_cache_mib=packed_cache_mib,
                 )
+            except EditBudgetError as exc:
+                raise StaticAdmissionError(str(exc)) from exc
             except ValueError as exc:
                 raise UnsupportedConfiguration(str(exc)) from exc
         p = replace(
@@ -333,6 +335,9 @@ def plan(
             request.prompt,
             reference_canvas=reference_canvas,
             source_size=source_size,
+            denoiser=request.denoiser,
+            decoder=p.decoder,
+            fc1_precision=p.fc1_precision,
         )
         if standard_profile
         else None
@@ -343,7 +348,7 @@ def plan(
             "Rectangular rendering requires its capped product profile"
         )
     if rectangular and geometry is not None and b.allocator_cap_mib is None:
-        raise UnsupportedConfiguration(
+        raise StaticAdmissionError(
             "Rectangular rendering requires a native allocator budget"
         )
     if (
@@ -351,8 +356,8 @@ def plan(
         and b.allocator_cap_mib is not None
         and geometry.estimated_peak_bytes > b.allocator_cap_mib << 20
     ):
-        raise UnsupportedConfiguration(
-            "Image workload estimate exceeds the native allocator budget"
+        raise StaticAdmissionError(
+            "Image workload estimate exceeds the native allocator budget", geometry
         )
     return ExecutionPlan(
         request, requested, b, p if p.mode == "explicit" else None, geometry

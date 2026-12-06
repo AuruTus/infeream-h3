@@ -2,6 +2,12 @@
 
 from typing import TYPE_CHECKING
 
+from infeream.application.capabilities import (
+    CapabilityAssessment,
+    assess_plan,
+    product_profile,
+    resolve_capability,
+)
 from infeream.application.config import load_config
 from infeream.application.contracts import (
     AdmissionRejected,
@@ -44,6 +50,7 @@ __all__ = [
     "AdmissionRejected",
     "ArtifactPublicationFailure",
     "AssetError",
+    "CapabilityAssessment",
     "ExecutionError",
     "ExecutionFailure",
     "ExecutionPlan",
@@ -62,8 +69,11 @@ __all__ = [
     "RunMeasurements",
     "RunResult",
     "UnsupportedConfiguration",
+    "assess_plan",
     "execute",
     "load_config",
     "plan",
+    "product_profile",
+    "resolve_capability",
     "run_request",
 ]

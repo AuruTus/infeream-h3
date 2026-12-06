@@ -103,7 +103,7 @@ def test_worker_exit_and_receipt_preserved(tmp_path, monkeypatch, capsys, code):
     assert json.loads(capsys.readouterr().out) == receipt
 
 
-@pytest.mark.parametrize("size,denoiser", [(767, "q4"), (512, "q8")])
+@pytest.mark.parametrize("size,denoiser", [(767, "q4"), (767, "q8")])
 def test_invalid_edit_is_refused_before_execute(tmp_path, monkeypatch, size, denoiser):
     config = manifest(tmp_path, size=size, edit=True, denoiser=denoiser)
     output = tmp_path / "out.png"
@@ -166,7 +166,8 @@ def test_release_commands_and_worker_entry(capsys):
         cli.main(["--help"])
     assert exc.value.code == 0
     help_text = capsys.readouterr().out
-    assert "{run,plan,inspect}" in help_text
+    for action in ("run", "plan", "inspect", "capabilities"):
+        assert action in help_text
     for module in (
         "infeream.allocator_evidence",
         "infeream.cli.legacy",
@@ -325,3 +326,58 @@ def test_exact_geometry_across_request_paths(
             with pytest.raises(SystemExit) as rejected:
                 cli.main(["run", *arguments])
             assert rejected.value.code == api.RequestError.exit_code
+
+
+def test_catalog_exposes_task_specific_assemblies(capsys):
+    cli.main(["capabilities", "--json"])
+    tasks = json.loads(capsys.readouterr().out)["tasks"]
+    assert set(tasks["text_to_image"]["decoders"]) == {"native"}
+    assert set(tasks["reference_edit"]["denoisers"]) == {"q4", "q8"}
+    assert {"native", "legacy-v1", "quintic-v1", "quintic-v2"} == set(
+        tasks["reference_edit"]["decoders"]
+    )
+
+
+@pytest.mark.parametrize(
+    "denoiser,precision,decoder",
+    [
+        ("q8", "fp32_highest", "native"),
+        ("q4", "tf32_first_five", "native"),
+        ("q4", "fp32_highest", "quintic-v2"),
+    ],
+)
+def test_direct_rectangle_uses_backend_capability(
+    tmp_path, capsys, denoiser, precision, decoder
+):
+    source = tmp_path / "reference.png"
+    Image.new("RGB", (160, 120)).save(source)
+    cli.main(
+        [
+            "plan",
+            "--pack",
+            str(tmp_path),
+            "--prompt",
+            "boat",
+            "--output",
+            str(tmp_path / "result.png"),
+            "--reference-image",
+            str(source),
+            "--width",
+            "1280",
+            "--height",
+            "960",
+            "--denoiser",
+            denoiser,
+            "--fc1-precision",
+            precision,
+            "--decoder",
+            decoder,
+            "--json",
+        ]
+    )
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["capability"]["supported"]
+    assert plan["capability"]["admission"] == "eligible"
+    assert plan["capability"]["device_availability"] == "not_evaluated"
+    assert plan["selected_policy"]["fc1_precision"] == precision
+    assert plan["selected_policy"]["decoder"] == decoder

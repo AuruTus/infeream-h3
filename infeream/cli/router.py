@@ -3,7 +3,7 @@
 import argparse
 from typing import Optional
 
-from infeream.cli.commands import inspect, request
+from infeream.cli.commands import capabilities, inspect, request
 
 
 def main(argv: Optional[list[str]] = None) -> None:
@@ -12,6 +12,12 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
     commands = parser.add_subparsers(required=True)
     for name, description, configure, handler in (
+        (
+            "capabilities",
+            "Inspect H3 capabilities on CPU",
+            capabilities.arguments,
+            capabilities.command,
+        ),
         ("run", "Execute a versioned request", request.arguments, request.run),
         ("plan", "Validate request settings on CPU", request.arguments, request.plan),
         (
