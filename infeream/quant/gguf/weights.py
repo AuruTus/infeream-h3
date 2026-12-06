@@ -26,6 +26,16 @@ class _RetainedRanges:
     lock: Lock = field(default_factory=Lock)
 
 
+@dataclass
+class _FileReads:
+    completed_bytes: int = 0
+    lock: Lock = field(default_factory=Lock)
+
+    def record(self, size: int) -> None:
+        with self.lock:
+            self.completed_bytes += size
+
+
 class GGUFWeights(GGUFDirectory):
     """Read packed weight ranges on demand from a GGUF file or a range-probe manifest.
 
@@ -53,7 +63,15 @@ class GGUFWeights(GGUFDirectory):
         self.cuda_decode = cuda_decode
         self.cuda_host_buffers = cuda_host_buffers
         super().__init__(path)
+        # Shared by retained reader views of this file, including DAG loader threads.
+        self._file_reads = _FileReads()
         self._retained: Optional[_RetainedRanges] = None
+
+    @property
+    def completed_file_read_bytes(self) -> int:
+        """Packed file payload in completed tensor ranges, including OS cache hits."""
+        with self._file_reads.lock:
+            return self._file_reads.completed_bytes
 
     @contextmanager
     def retain_packed(
@@ -180,6 +198,8 @@ class GGUFWeights(GGUFDirectory):
                         cached,
                         self.cuda_host_buffers,
                     )
+                if not hit:
+                    self._file_reads.record((last - first) * size)
                 if cached is not None and retained is not None:
                     if hit:
                         retained.hits += 1
@@ -218,3 +238,4 @@ class GGUFWeights(GGUFDirectory):
                     values[left - start * block : right - start * block]
                 )
                 output[left - element_offset : right - element_offset].copy_(chunk)
+        self._file_reads.record((last - first) * size)

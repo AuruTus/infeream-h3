@@ -67,11 +67,12 @@ def render_capped(render, arguments: dict, cap_mib: int) -> dict:
         policy = arguments.get("fc1_precision", "fp32_highest")
         if (
             (arguments["width"], arguments["height"]) != (512, 512)
+            or arguments.get("denoiser") == "q8"
             or policy == "tf32_first_five"
         ) and limit.requested_mib != cap_mib:
             return {
                 "completion_status": "refused",
-                "error": "Available CUDA memory cannot admit the measured edit cap",
+                "error": "Available CUDA memory cannot admit the requested edit cap",
                 **_unobserved_edit(arguments, cap_mib),
                 "edit_budget": edit_budget,
                 "render_identity": identity,

@@ -204,10 +204,9 @@ def _execute(
         or args["run_recommended"]
         or args["run_recommended_single_worker"]
         or args["calibration_report"]
-        or args["denoiser"] != "q4"
     ):
         parser.error(
-            "--reference-image requires explicit Q4 rendering with --allocator-cap-mib"
+            "--reference-image requires explicit rendering with --allocator-cap-mib"
         )
     if "reference_image" in args:
         if len(args["reference_image"]) != 1:

@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 
-def _load_node_type() -> type:
+def _load_node_types() -> tuple[type, type, type]:
     # The host registers the package under its installation path. Its existing
     # __path__ lets normal absolute imports find this installation's modules.
     package = sys.modules[__name__]
@@ -21,7 +21,11 @@ def _load_node_type() -> type:
             )
 
     try:
-        from comfyui_infeream.nodes import InfereamH3
+        from comfyui_infeream.nodes import (
+            InfereamH3,
+            InfereamH3Edit,
+            InfereamH3Generate,
+        )
     except BaseException:
         if "comfyui_infeream" not in existing and registered is package:
             for name in sys.modules.copy():
@@ -29,10 +33,18 @@ def _load_node_type() -> type:
                     sys.modules.pop(name, None)
         raise
 
-    return InfereamH3
+    return InfereamH3, InfereamH3Generate, InfereamH3Edit
 
 
-InfereamH3 = _load_node_type()
+InfereamH3, InfereamH3Generate, InfereamH3Edit = _load_node_types()
 
-NODE_CLASS_MAPPINGS = {"InfereamH3GenerateEdit": InfereamH3}
-NODE_DISPLAY_NAME_MAPPINGS = {"InfereamH3GenerateEdit": "Infeream H3 Generate / Edit"}
+NODE_CLASS_MAPPINGS = {
+    "InfereamH3GenerateEdit": InfereamH3,
+    "InfereamH3Generate": InfereamH3Generate,
+    "InfereamH3Edit": InfereamH3Edit,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "InfereamH3GenerateEdit": "Infeream H3 Generate / Edit",
+    "InfereamH3Generate": "Infeream H3 Generate",
+    "InfereamH3Edit": "Infeream H3 Edit",
+}

@@ -107,8 +107,13 @@ if os.getenv("BAD_JSON"):
 if os.getenv("NON_OBJECT"):
     print("[]")
     sys.exit()
-if args[0] == "plan":
-    print(json.dumps({"request": {"width": 64, "height": 32}}))
+if args[0] == "capabilities":
+    print(json.dumps({"tasks": {
+        "text_to_image": {"denoisers": ["q8"], "precisions": ["bf16"], "decoders": ["native"]},
+        "reference_edit": {"denoisers": ["q8"], "precisions": ["fp32_highest"],
+                           "decoders": ["quintic-v2", "legacy-v1"]}}}))
+elif args[0] == "plan":
+    print(json.dumps({"request": {"width": 64, "height": 32}, "capability": {"qualified": False}}))
 else:
     from PIL import Image
     def arg(name):
@@ -215,8 +220,6 @@ def test_failures_cleanup(adapter, monkeypatch, variable, value, message):
 def test_validation_before_cli(adapter):
     with pytest.raises(ValueError, match="one RGB"):
         render(adapter, reference_image=torch.zeros(2, 8, 8, 3))
-    with pytest.raises(ValueError, match="requires the Q4"):
-        render(adapter, reference_image=torch.zeros(1, 8, 8, 3), denoiser="q8")
     assert not Path(os.environ["CALL_LOG"]).exists()
 
 
@@ -267,3 +270,120 @@ def test_load_and_render_without_host_runtime_import(
     assert [args[0] for _, args in calls()] == ["plan", "run"]
     assert not attempts
     assert not any(name.split(".")[0] == "infeream" for name in sys.modules)
+
+
+def test_split_schemas_match_runtime_catalog_and_preserve_legacy_order(
+    fake_cli, monkeypatch
+):
+    package = load_node(NODE, "split_schema", monkeypatch)
+    generate = package.InfereamH3Generate.INPUT_TYPES()["required"]
+    assert set(generate) == {
+        "prompt",
+        "seed",
+        "resolution_mode",
+        "width",
+        "height",
+        "megapixels",
+        "aspect_ratio",
+        "denoiser",
+    }
+    assert generate["denoiser"][0] == ["q8"]
+    edit = package.InfereamH3Edit.INPUT_TYPES()["required"]
+    assert set(edit) == set(generate) - {"aspect_ratio"} | {
+        "reference_image",
+        "decoder",
+        "fc1_precision",
+    }
+    assert edit["decoder"][0] == ["quintic-v2", "legacy-v1"]
+    assert edit["fc1_precision"][0] == ["fp32_highest"]
+    legacy = package.InfereamH3.INPUT_TYPES()
+    assert list(legacy["required"]) == [
+        "prompt",
+        "seed",
+        "resolution_mode",
+        "width",
+        "height",
+        "megapixels",
+        "aspect_ratio",
+        "denoiser",
+    ]
+    assert list(legacy["optional"]) == ["reference_image", "fc1_precision", "decoder"]
+    assert [args for _, args in calls()] == [["capabilities", "--json"]]
+
+
+@pytest.mark.parametrize("editing", [True, False])
+def test_split_render_plans_and_forwards_report(fake_cli, monkeypatch, editing):
+    package = load_node(NODE, "split_render", monkeypatch)
+    options = {
+        "prompt": "test",
+        "seed": 32,
+        "resolution_mode": "megapixels",
+        "width": 64,
+        "height": 32,
+        "megapixels": 0.002,
+        "denoiser": "q8",
+    }
+    if editing:
+        image, report = package.InfereamH3Edit().render(
+            **options,
+            reference_image=torch.zeros(1, 5, 7, 3),
+            fc1_precision="fp32_highest",
+            decoder="quintic-v2",
+        )
+    else:
+        image, report = package.InfereamH3Generate().render(**options, aspect_ratio=2)
+    assert image.shape == (1, 32, 64, 3) and json.loads(report)["capability"] == {
+        "qualified": False
+    }
+    for _, args in calls():
+        assert ("--reference-image" in args) == editing
+        assert ("--decoder" in args) == editing
+        assert ("--fc1-precision" in args) == editing
+
+
+def test_split_nodes_with_installed_cli(tmp_path, monkeypatch):
+    cli = os.getenv("H3_TEST_INSTALLED_CLI")
+    pack = os.getenv("H3_TEST_PACK")
+    if not cli or not pack:
+        pytest.skip(
+            "Set H3_TEST_INSTALLED_CLI and H3_TEST_PACK to exercise the installed wheel"
+        )
+    monkeypatch.setenv("INFEREAM_H3_CLI", cli)
+    monkeypatch.setenv("INFEREAM_H3_PACK", pack)
+    package = load_node(NODE, "installed_h3", monkeypatch)
+    assert package.InfereamH3Generate.INPUT_TYPES()["required"]["denoiser"][0]
+    edit = package.InfereamH3Edit()
+    inputs = edit.INPUT_TYPES()["required"]
+    # An invalid geometry exercises the installed CLI's CPU planner, using
+    # the same ComfyUI entry point and temporary reference as a real render.
+    with pytest.raises(RuntimeError, match="multiples of 32"):
+        edit.render(
+            reference_image=torch.ones(1, 64, 64, 3),
+            prompt="test",
+            seed=42,
+            resolution_mode="explicit",
+            width=511,
+            height=512,
+            megapixels=1,
+            denoiser=inputs["denoiser"][0][0],
+            fc1_precision=inputs["fc1_precision"][0][0],
+            decoder=inputs["decoder"][0][0],
+        )
+
+    # A valid plan with an empty model directory reaches the installed run
+    # command's asset check on CPU. GPU admission is tested separately.
+    monkeypatch.setenv("INFEREAM_H3_PACK", str(tmp_path))
+    generate = package.InfereamH3Generate()
+    with pytest.raises(
+        RuntimeError, match=r"(?s)Infeream run exited with status.*gguf"
+    ):
+        generate.render(
+            prompt="test",
+            seed=42,
+            resolution_mode="explicit",
+            width=512,
+            height=512,
+            megapixels=1,
+            aspect_ratio=1,
+            denoiser="q4",
+        )

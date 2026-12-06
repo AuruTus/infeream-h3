@@ -42,7 +42,7 @@ def test_quintic_tile_crossing_and_color_order():
     assert canvas[0, 0, 160, 160] == (1 - 0.103515625) ** 2
 
 
-@pytest.mark.parametrize("choice", ["quintic-v1", "legacy-v1"])
+@pytest.mark.parametrize("choice", ["quintic-v1", "quintic-v2", "legacy-v1"])
 def test_text_rejects_explicit_edit_decoder_before_device_access(tmp_path, choice):
     output = tmp_path / "prior.png"
     output.write_bytes(b"previous")
@@ -126,7 +126,12 @@ def test_session_rejects_nonfinite_tile_and_can_retry(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "choice,expected",
-    [(None, "legacy-v1"), ("legacy-v1", "legacy-v1"), ("quintic-v1", "quintic-v1")],
+    [
+        (None, "legacy-v1"),
+        ("legacy-v1", "legacy-v1"),
+        ("quintic-v1", "quintic-v1"),
+        ("quintic-v2", "quintic-v2"),
+    ],
 )
 def test_render_forwards_concrete_decoder_to_capped_request_and_session(
     tmp_path, monkeypatch, choice, expected
@@ -177,34 +182,31 @@ def test_render_forwards_concrete_decoder_to_capped_request_and_session(
     assert result.exit_code == 0 and result.report["edit_decoder"] == expected
 
 
-@pytest.mark.parametrize(
-    "size,precision,dtype",
-    [
-        (1024, "fp32_highest", "fp32"),
-        (512, "tf32_first_five", "fp32"),
-        (512, "fp32_highest", "bf16"),
-    ],
-)
-def test_quintic_rejects_untested_geometry_and_precision(
-    tmp_path, size, precision, dtype
-):
+def test_quintic_v1_preserves_shape_but_accepts_tf32(tmp_path):
+    from dataclasses import replace
+
     req = RequestSpec(
         pack=tmp_path,
         prompt="edit",
         output=tmp_path / "out.png",
-        reference_image=tmp_path / "input.png",
-        width=size,
-        height=size,
+        reference_image=tmp_path / "source.png",
     )
-    with pytest.raises(ValueError, match="512-square exact FP32"):
+    policy = ExecutionPolicy(
+        decoder="quintic-v1",
+        dit_dtype="fp32",
+        fc1_precision="tf32_first_five",
+        block_row_chunk=256,
+    )
+    assert (
         plan(
-            req,
-            ExecutionPolicy(
-                decoder="quintic-v1",
-                dit_dtype=dtype,
-                fc1_precision=precision,
-                block_row_chunk=256,
-            ),
+            req, policy, ResourceBudget(allocator_cap_mib=5120)
+        ).selected_policy.fc1_precision
+        == "tf32_first_five"
+    )
+    with pytest.raises(ValueError, match="512x512"):
+        plan(
+            replace(req, width=1024, height=1024),
+            policy,
             ResourceBudget(allocator_cap_mib=6144),
         )
 
