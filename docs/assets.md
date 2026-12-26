@@ -1,4 +1,6 @@
-# Prepare an H3 Image pack
+# Prepare local H3 assets
+
+## GGUF image pack
 
 Use an existing authorized pack or obtain the files below from the named repositories at the pinned revisions. Review each provider's terms and retain its license and notices. For the default Q4 profile, the two GGUFs and the VAE together occupy about 31 GiB. The commands in the quickstart use these quantized weights directly.
 
@@ -18,3 +20,20 @@ sums="$(pwd)/docs/pack.sha256"
 ```
 
 A missing processor usually indicates that the `image/` assets were flattened or taken from a different revision. A digest mismatch identifies the file to reacquire. The CLI expects these exact model families and uses six sampling steps. [Run a request](../README.md)
+
+
+## Pruned image pack
+
+Keep the Qwen GGUF in `text/` and the tokenizer, text encoder config and VAE config in `image/` as above. Editing also needs the processor config. Supply these external Safetensors files for the selected profile.
+
+| Component | Path under the pack |
+|---|---|
+| Pruned INT8 | `diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors` |
+| Pruned BF16 | `diffusion_models/minimax_h3_image_pruned_bf16.safetensors` |
+| Shared pruned VAE | `vae/minimax_h3_image_vae_fp16.safetensors` |
+
+INT8 also accepts the older `minimax_h3_image_pruned_int8_convrot256.safetensors` when the primary file is absent. `inspect` reports a local stat fingerprint for the selected generation files. It does not validate the model bytes or qualify an edit.
+
+## Video checkpoints
+
+Pass local files directly using `--checkpoint`, `--vae-checkpoint` and optionally `--audio-vae-checkpoint`. Use a compatible H3 video denoiser and stock FP16 video VAE. The image pack supplies Qwen weights, tokenizer and text encoder config through `--text-encoder-pack`. The wheel contains no checkpoints. The image checksum manifests above apply only to their respective GGUF packs.

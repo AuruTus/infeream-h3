@@ -29,3 +29,13 @@ For a bug report, give the package revision, Python and PyTorch versions, GPU an
 Optional CUDA checks are opt-in. Use `H3_TEST_CUDA=1 python -m pytest -q -m cuda` for synthetic GPU tests. For trained smoke requests, run `H3_TEST_PACK="$PACK" python -m pytest -q -m trained --ignore=tests/test_upstream_snapshot.py --ignore=tests/test_architecture.py` in the staged directory above. Run these two test groups one at a time.
 
 Set `H3_TEST_Q8_PACK` as well as `H3_TEST_PACK` when running all trained tests. Both variables may point to one pack containing both image denoisers. The Q8 text-generation test uses the fixed teapot prompt and compares decoded pixels against its own Q8 reference.
+
+## Runtime synchronization
+
+The provisional Phase A pin is recorded in `UPSTREAM.lock`. Use `python scripts/sync_upstream.py check --source /path/to/infeream` before and after a pin change. The community owns the command router, private Q4 child invocation, video input requirements in the CLI and request contract, and image discovery in the inspection service and two query commands. Review each changed base against the next freeze and remove deviations when upstream supplies the same behavior.
+
+Streaming implementations live in `infeream.runtime.streaming`. The private image workers and recommendation launcher live in `infeream.workflows.h3_image.probing`. The top-level worker aliases support subprocess entry. Keep the public API in `infeream.api` and all benchmark, conversion and research tools upstream.
+
+The wheel installs PyTorch and Triton for execution, GGUF, Safetensors and Tokenizers for model inputs, Pillow and NumPy for media, Comfy Kitchen for pruned kernels and PyAV for video input and MP4 fallback. The Hub constraint keeps the tokenizer stack within the supported range. ComfyUI runs separately. Only development and test tools use extras.
+
+For CPU-only validation with the optional device tests deselected, use `CUDA_VISIBLE_DEVICES='' python -m pytest -q -m 'not cuda and not trained'`. Build with `python -m build`, then run `python scripts/check_architecture.py --wheel dist/*.whl` before installing. The checker compares each installed runtime module and the packaged lock with the reviewed sources.

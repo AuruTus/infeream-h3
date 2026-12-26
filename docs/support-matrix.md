@@ -1,6 +1,8 @@
-# Image capabilities
+# H3 runtime capabilities
 
 Use Python 3.12 on Linux or WSL with CUDA-enabled PyTorch. Run `infeream capabilities --json` to list implemented choices. Check an individual request with `infeream plan --json`. Its capability assessment separates implementation support, qualification for the exact deployment and fixture, and static memory eligibility. Free device memory and the allocator's enforced limit are checked during execution.
+
+## GGUF images
 
 | Task | Packed DiT | Dense precision | Decoder assembly | Geometry | Default native allocator cap |
 |---|---|---|---|---|---|
@@ -13,6 +15,32 @@ Use Python 3.12 on Linux or WSL with CUDA-enabled PyTorch. Run `infeream capabil
 Width and height must be positive multiples of 32, at most 4096 on either edge and at most 4,194,304 pixels. Megapixels use 1,000,000 pixels per unit. The runtime rounds each scaled edge to the nearest aligned value with ties rounded up. Supply one RGB reference up to 16,777,216 pixels and a separate PNG output. Preprocessing fits the reference to a 1024-pixel long edge and extends edge pixels for alignment. The edit target keeps the source aspect ratio within alignment rounding.
 
 Q8 edits stream their wider packed weights through one FP32 dense block slot. The budget model accounts for staging, joint sequence activations, reference geometry and VAE assembly. TF32 first five changes the FC1 gate/value projection in steps 1–5 in an isolated worker. FC2 and step 6 retain FP32 highest. Quintic-v2 uses normalized overlap weights on aligned rectangular tiles and delegates its 512² output to the frozen quintic-v1 path. Both use the model pack’s VAE. Native and legacy-v1 select the standard edit assembly.
+
+## Pruned images
+
+| Denoiser | Tasks | Precision | Assembly | Default dense slots |
+|---|---|---|---|---|
+| `pruned-int8` | Text or ordered RGB references | INT8 ConvRot | Native | 2 |
+| `pruned-bf16` | Text or ordered RGB references | BF16 | Native | 1 |
+
+The direct CLI profile supplies 3584 MiB allocator, 24 MiB pinned and 7168 MiB host budgets. Slot selection depends on those budgets. In version 1 TOML, supply all three under `[budget]` as `allocator_cap_mib`, `pinned_budget_mib` and `host_budget_mib`. Put ordered paths in `[request]` as `references = ["source.png", "style.png"]`. A single `reference_image` also works. Use one representation per request. Planning opens each reference and checks the first picture against the requested aspect ratio.
+
+In `capabilities --json`, use `tasks.<task>.profiles.<denoiser>` to find valid precision and decoder choices. The task lists summarize all denoisers. For an exact edit assessment, pass `--task reference_edit`, `--denoiser`, the target dimensions and each `--reference-image`. The shared policy schema retains GGUF defaults for compatibility. FC1 overrides, GGUF cache settings and tile assemblies have no role in pruned execution. The planner rejects TF32 and non-native assemblies. A supported pruned plan reports static admission as `not_evaluated`. Version 1 numerical receipts cover GGUF only.
+
+## Video and audio
+
+`infeream video` and the Python video API require a denoiser checkpoint, video VAE, nonempty prompt, text encoder pack and output directory. Planning reads checkpoint headers, tokenizes the prompt and inspects reference media. Execution revalidates the plan. Choose dimensions on the same 32-pixel grid as images. Frame counts are 1 or 5 + 17k for nonnegative k at 24 fps. Match `--dtype` to the checkpoint. CUDA uses `float16` or `bfloat16`.
+
+| Mode | Additional inputs |
+|---|---|
+| Text-to-video | None |
+| Image-to-video | `--keyframe` and optionally `--last-keyframe` with a full encoder VAE. Two endpoints require multiple frames. |
+| Reference-to-video | Ref2VA checkpoint and full encoder VAE. Repeat `--reference-image` or `--reference-video` without keyframes. Images precede videos, retaining order in each group. Video references use the longest available 1, 5 or 22 frame prefix and ignore sound. |
+| Generated audio | Supply `--audio-vae-checkpoint` with `--output-wav` for 32 kHz stereo PCM, `--output-mp4` for muxed sound, or both. |
+
+`--max-bytes` bounds the logical tensor estimate. Use `--device-bytes`, `--pinned-bytes` and `--host-bytes` for separate pool limits. The JSON plan includes phase envelopes and scheduling decisions. Estimates do not guarantee device availability. Use a fresh output directory and keep all output paths separate from inputs. The run report includes hashes of encoded PNG frames and, when requested, the WAV file. MP4 uses ffmpeg if available and PyAV otherwise.
+
+The provisional runtime has CPU fixture coverage. The following measurements apply only to the listed earlier revisions.
 
 ## R5 installed-wheel results
 
