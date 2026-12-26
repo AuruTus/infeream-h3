@@ -337,7 +337,19 @@ def test_catalog_exposes_task_specific_assemblies(capsys):
     cli.main(["capabilities", "--json"])
     tasks = json.loads(capsys.readouterr().out)["tasks"]
     assert set(tasks["text_to_image"]["decoders"]) == {"native"}
-    assert set(tasks["reference_edit"]["denoisers"]) == {"q4", "q8"}
+    for task in ("text_to_image", "reference_edit"):
+        assert set(tasks[task]["denoisers"]) == {
+            "q4",
+            "q8",
+            "pruned-int8",
+            "pruned-bf16",
+        }
+        for precision in ("int8", "bf16"):
+            assert tasks[task]["profiles"][f"pruned-{precision}"] == {
+                "precisions": [precision],
+                "decoders": ["native"],
+            }
+    assert tasks["reference_edit"]["profiles"]["q8"]["precisions"] == ["fp32_highest"]
     assert {"native", "legacy-v1", "quintic-v1", "quintic-v2"} == set(
         tasks["reference_edit"]["decoders"]
     )

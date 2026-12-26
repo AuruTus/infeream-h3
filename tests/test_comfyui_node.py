@@ -378,9 +378,14 @@ def test_split_nodes_with_installed_cli(
     monkeypatch.setenv("INFEREAM_H3_CLI", str(Path(cli).absolute()))
     monkeypatch.setenv("INFEREAM_H3_PACK", str(tmp_path))
     package = load_node(NODE, "installed_h3", monkeypatch)
-    assert package.InfereamH3Generate.INPUT_TYPES()["required"]["denoiser"][0]
+    assert package.InfereamH3Generate.INPUT_TYPES()["required"]["denoiser"][0] == [
+        "q4",
+        "q8",
+    ]
     edit = package.InfereamH3Edit()
     inputs = edit.INPUT_TYPES()["required"]
+    assert inputs["denoiser"][0] == ["q4", "q8"]
+    assert inputs["fc1_precision"][0] == ["fp32_highest", "tf32_first_five"]
     # An invalid geometry exercises the installed CLI's CPU planner, using
     # the same ComfyUI entry point and temporary reference as a real render.
     with pytest.raises(RuntimeError, match="multiples of 32"):

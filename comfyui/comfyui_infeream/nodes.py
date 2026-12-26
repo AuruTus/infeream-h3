@@ -37,6 +37,19 @@ def _read_catalog(config: RuntimeConfig, _installed_at: int) -> dict:
     tasks = report.get("tasks")
     if not isinstance(tasks, dict):
         raise TypeError("The installed H3 CLI omitted its task capability catalog.")
+    # Existing widgets and v1 receipts represent GGUF single-reference
+    # requests only. Keep their choices scoped when a newer CLI is installed.
+    for options in tasks.values():
+        options["denoisers"] = [d for d in options["denoisers"] if d in ("q4", "q8")]
+        if profiles := options.get("profiles"):
+            for key in ("precisions", "decoders"):
+                options[key] = list(
+                    dict.fromkeys(
+                        value
+                        for name in options["denoisers"]
+                        for value in profiles[name][key]
+                    )
+                )
     return tasks
 
 

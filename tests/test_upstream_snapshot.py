@@ -180,3 +180,35 @@ def test_reject_unreachable_locked_files(tmp_path, monkeypatch):
                 "additions": {},
             },
         )
+
+
+def test_community_ownership_and_runtime_entrypoints() -> None:
+    lock = json.loads((PROJECT / "UPSTREAM.lock").read_text())
+    assert not lock["additions"]
+    assert set(lock["deviations"]) == {
+        "infeream/cli/router.py",
+        "infeream/workflows/h3_image/probing/recommended.py",
+        "infeream/application/contracts.py",
+        "infeream/cli/commands/video.py",
+        "infeream/application/inspection.py",
+        "infeream/cli/commands/inspect.py",
+        "infeream/cli/commands/capabilities.py",
+    }
+    assert all(
+        lock["files"][path] != digest for path, digest in lock["deviations"].items()
+    )
+    assert {
+        "infeream/application/service.py",
+        "infeream/cli/commands/request.py",
+        "infeream/workflows/h3_image/request.py",
+        "infeream/workflows/h3_image/session.py",
+        "infeream/workflows/h3_image/edit_decoder.py",
+        "infeream/workflows/h3_image/bf16_request.py",
+        "infeream/workflows/h3_video/scheduler.py",
+        "infeream/workflows/h3_video/audio.py",
+        "infeream/runtime/streaming/ring.py",
+        *(
+            f"infeream/workflows/h3_image/{name}.py"
+            for name in ("auto_probe", "auto_worker", "edit_worker", "single_worker")
+        ),
+    } <= lock["files"].keys()

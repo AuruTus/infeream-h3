@@ -158,6 +158,9 @@
   },
   "deviations": {
     "infeream/application/contracts.py": "5c88bdd093947576248aad7623569b226a06fce883458eee0f8090be8e4dd956",
+    "infeream/application/inspection.py": "9c089ddf1c4baca7f41e2c403d254f046e4fba9d3ccd2e841666ac6c0d075d02",
+    "infeream/cli/commands/capabilities.py": "421539836304ed0b01d0da46607afd6ee9ffb6cc2ce61707ca1b27e2cc7ac08e",
+    "infeream/cli/commands/inspect.py": "daa07e2f49ca93ea1f37d2616ebbb02d8c992407c3106d8484d9b5aaad0ba18f",
     "infeream/cli/commands/video.py": "3d363cbf5a09addcb3afe22bb8b1a5735a78f035cc3d2b810389c3df5810b425",
     "infeream/cli/router.py": "9fd375aba971b296a0e6a63427ad7dc5fe66e974718eff50a8ec5ac875a9ac4f",
     "infeream/workflows/h3_image/probing/recommended.py": "371cfd9373b987244326c78e38c02f0c110272709e3b150869ca023a131fb276"
