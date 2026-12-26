@@ -157,13 +157,16 @@
     "infeream/workflows/stream_image.py": "d5770ab05f5ae385de477303b8969251b1c7d9ff045993219775d7165b6b8c75"
   },
   "deviations": {
-    "infeream/application/contracts.py": "5c88bdd093947576248aad7623569b226a06fce883458eee0f8090be8e4dd956",
+    "infeream/application/contracts.py": "7b1c3510b8c8e20190f08c3e138fb208af56256eae1b833a5004e947bf8d6745",
     "infeream/application/inspection.py": "9c089ddf1c4baca7f41e2c403d254f046e4fba9d3ccd2e841666ac6c0d075d02",
+    "infeream/application/service.py": "0eba46796c7ba3fc212263f1e80cccd7410196519e3145996491983c1fcb3d69",
     "infeream/cli/commands/capabilities.py": "421539836304ed0b01d0da46607afd6ee9ffb6cc2ce61707ca1b27e2cc7ac08e",
     "infeream/cli/commands/inspect.py": "daa07e2f49ca93ea1f37d2616ebbb02d8c992407c3106d8484d9b5aaad0ba18f",
-    "infeream/cli/commands/video.py": "3d363cbf5a09addcb3afe22bb8b1a5735a78f035cc3d2b810389c3df5810b425",
+    "infeream/cli/commands/request.py": "25f74b2dd61860e8a8c98f5530aae9458a162a1c6087907672b8e9b62b094a9a",
+    "infeream/cli/commands/video.py": "a297efca4c738632b6232a15c55218506075b488bbcbdc3e1bfeedb1cbf355db",
     "infeream/cli/router.py": "9fd375aba971b296a0e6a63427ad7dc5fe66e974718eff50a8ec5ac875a9ac4f",
-    "infeream/workflows/h3_image/probing/recommended.py": "371cfd9373b987244326c78e38c02f0c110272709e3b150869ca023a131fb276"
+    "infeream/workflows/h3_image/probing/recommended.py": "371cfd9373b987244326c78e38c02f0c110272709e3b150869ca023a131fb276",
+    "infeream/workflows/h3_video/request.py": "de88605a29827f2440342a030ca6da13ac57b09cd913e7071f8c454c957b54d9"
   },
   "additions": {}
 }

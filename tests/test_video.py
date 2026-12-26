@@ -268,3 +268,14 @@ def test_video_conditioning_and_revalidation(assets, tmp_path):
     with pytest.raises(InvalidRequest):
         plan_video(replace(request, host_bytes=1))
     assert not request.output_dir.exists()
+
+
+def test_video_storage_and_host_slots(assets, tmp_path, capsys):
+    args = [*video_args(assets, tmp_path), "--plan-only", "--host-weight-slots", "1"]
+    main(args)
+    assert json.loads(capsys.readouterr().out)["request"]["host_weight_slots"] == 1
+    for precision in ("pruned-int8", "pruned-bf16"):
+        with pytest.raises(SystemExit) as rejected:
+            main([*args, "--precision", precision])
+        assert rejected.value.code == 2
+        assert "projections do not match" in capsys.readouterr().err

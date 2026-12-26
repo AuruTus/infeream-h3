@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import get_args
 
-from infeream.api import assess_plan, product_profile
+from infeream.api import RequestError, assess_plan, product_profile
 from infeream.application.contracts import (
     DECODERS,
     ExecutionPlan,
@@ -15,6 +15,18 @@ from infeream.application.contracts import (
     RequestSpec,
 )
 from infeream.application.resolution import ResolvedResolution, select_resolution
+
+
+def parse_lora(value: str) -> tuple[Path, float]:
+    path, separator, strength = value.rpartition(":")
+    if not separator:
+        path = value
+    if not path.strip():
+        raise RequestError("Expected a LoRA path")
+    try:
+        return Path(path), float(strength) if separator else 1.0
+    except ValueError as exc:
+        raise RequestError(f"Invalid LoRA strength: {strength}") from exc
 
 
 def add_fc1_option(parser: argparse.ArgumentParser) -> None:
@@ -37,6 +49,16 @@ def arguments(parser: argparse.ArgumentParser) -> None:
         "--pack", type=Path, help="Local model pack for a direct request"
     )
     parser.add_argument("--prompt")
+    parser.add_argument(
+        "--lora",
+        action="append",
+        metavar="PATH[:STRENGTH]",
+        help="Stack a pruned image LoRA (repeatable, default strength 1.0)",
+    )
+    parser.add_argument("--dit-slots", type=int)
+    parser.add_argument("--allocator-cap-mib", type=int)
+    parser.add_argument("--pinned-budget-mib", type=int)
+    parser.add_argument("--host-budget-mib", type=int)
     parser.add_argument("--output", type=Path, help="Destination PNG")
     parser.add_argument(
         "--reference-image",
@@ -113,6 +135,11 @@ def _resolve(
     resolution = None
     direct = (
         "prompt",
+        "lora",
+        "dit_slots",
+        "allocator_cap_mib",
+        "pinned_budget_mib",
+        "host_budget_mib",
         "output",
         "reference_image",
         "size",
@@ -155,11 +182,22 @@ def _resolve(
             seed=2026 if args.seed is None else args.seed,
             denoiser=args.denoiser or "q4",
             references=tuple(args.reference_image or ()),
+            loras=tuple(parse_lora(value) for value in args.lora or ()),
         )
         policy, budget = product_profile(
             request,
             fc1_precision=getattr(args, "fc1_precision", "fp32_highest"),
             decoder=args.decoder or "native",
+        )
+        if args.dit_slots is not None:
+            policy = replace(policy, dit_slots=args.dit_slots)
+        budget = replace(
+            budget,
+            **{
+                key: getattr(args, key)
+                for key in ("allocator_cap_mib", "pinned_budget_mib", "host_budget_mib")
+                if getattr(args, key) is not None
+            },
         )
     if sparsity:
         policy = replace(policy, **sparsity)

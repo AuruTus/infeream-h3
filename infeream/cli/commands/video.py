@@ -5,7 +5,8 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from infeream.api import RequestError, VideoRequest, execute_video, plan_video
+from infeream.api import VideoRequest, execute_video, plan_video
+from infeream.cli.commands.request import parse_lora
 
 
 def arguments(parser: argparse.ArgumentParser) -> None:
@@ -26,6 +27,17 @@ def arguments(parser: argparse.ArgumentParser) -> None:
             help=f"Ref2VA {kind} reference (repeatable, requires full --vae-checkpoint)"
             + ("; first 1, 5 or 22 frames, visual only" if kind == "video" else ""),
         )
+    parser.add_argument(
+        "--precision",
+        choices=("pruned-int8", "pruned-bf16"),
+        help="Require this storage precision for the main block projections. Compute dtype is independent.",
+    )
+    parser.add_argument(
+        "--host-weight-slots",
+        type=int,
+        default=VideoRequest.host_weight_slots,
+        help="Host staging slots for streamed video weights",
+    )
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument(
         "--vae-checkpoint",
@@ -225,23 +237,11 @@ def arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
-def _lora(value: str) -> tuple[Path, float]:
-    path, separator, strength = value.rpartition(":")
-    if not separator:
-        path = value
-    if not path.strip():
-        raise RequestError("Expected a LoRA path")
-    try:
-        return Path(path), float(strength) if separator else 1.0
-    except ValueError as exc:
-        raise RequestError(f"Invalid LoRA strength: {strength}") from exc
-
-
 def command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     request = VideoRequest(
         reference_images=tuple(args.reference_images or ()),
         reference_videos=tuple(args.reference_videos or ()),
-        loras=tuple(_lora(value) for value in args.lora or ()),
+        loras=tuple(parse_lora(value) for value in args.lora or ()),
         **{
             k: v
             for k, v in vars(args).items()

@@ -1048,6 +1048,7 @@ def _prepare_video(request: VideoRequest) -> tuple[VideoPlan, "SyntheticVideo"]:
             teacache_policy=tea,
             token_merge_policy=merge,
             profile_ring=request.profile_ring,
+            host_weight_slots=request.host_weight_slots,
         )
         prepared = prepare_synthetic_video(
             spec,
@@ -1058,6 +1059,7 @@ def _prepare_video(request: VideoRequest) -> tuple[VideoPlan, "SyntheticVideo"]:
                 host_bytes=request.host_bytes,
             ),
             dtype=request.dtype,
+            precision=request.precision,
             text_tokens=request.text_tokens,
             audio_tokens=request.audio_tokens,
         )

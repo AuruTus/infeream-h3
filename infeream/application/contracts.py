@@ -366,6 +366,8 @@ class VideoRequest:
     reference_images: tuple[Path, ...] = ()
     reference_videos: tuple[Path, ...] = ()
     profile_ring: bool = False
+    precision: Literal["pruned-int8", "pruned-bf16"] | None = None
+    host_weight_slots: int = 2
 
     def __post_init__(self) -> None:
         # Upstream also supports synthetic text and a fixed decoder for tests.

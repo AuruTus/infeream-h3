@@ -1323,6 +1323,7 @@ def prepare_synthetic_video(
     dtype: str,
     text_tokens: int,
     audio_tokens: int | None,
+    precision: str | None = None,
 ) -> SyntheticVideo:
     """Admit with shape-only inputs before allocating noise or opening CUDA."""
     g = resolve_video_geometry(spec.width, spec.height, spec.frames)
@@ -1333,6 +1334,16 @@ def prepare_synthetic_video(
             f"Expected {2 * g.audio_t} packed stereo audio tokens for {g.frames} frames"
         )
     index = inspect_video_checkpoint(spec.checkpoint)
+    if precision is not None:
+        expected = {"pruned-int8": torch.int8, "pruned-bf16": torch.bfloat16}.get(
+            precision
+        )
+        if expected is None or any(
+            matrix.dtype != expected
+            for layer in index.block_names
+            for matrix in index.matrices[layer].values()
+        ):
+            raise ValueError(f"Video checkpoint projections do not match {precision}")
     if str(index.dtype) != f"torch.{dtype}":
         raise ValueError(
             f"Requested dtype {dtype} does not match checkpoint {index.dtype}"

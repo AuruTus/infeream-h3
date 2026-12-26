@@ -175,3 +175,47 @@ def test_pruned_pack_identity(denoiser, tmp_path, capsys):
     original = identity()
     dit.write_bytes(b"updated")
     assert identity() != original
+
+
+def test_direct_adapters_and_streaming(denoiser, tmp_path, capsys):
+    args = [
+        "--pack",
+        str(tmp_path),
+        "--prompt",
+        "clouds",
+        "--output",
+        "out.png",
+        "--denoiser",
+        denoiser,
+        "--json",
+        "--lora",
+        "style:0.5",
+        "--lora",
+        "colors",
+        "--allocator-cap-mib",
+        "4096",
+        "--pinned-budget-mib",
+        "32",
+        "--host-budget-mib",
+        "8192",
+        "--dit-slots",
+        "1",
+        "--attention-mode",
+        "stream_kv",
+    ]
+    with patch(
+        "infeream.workflows.h3_image.bf16_request.validate_bf16_loras"
+    ) as validate:
+        cli.main(["plan", *args])
+    plan = json.loads(capsys.readouterr().out)
+    assert validate.called
+    assert plan["request"]["loras"] == [["style", 0.5], ["colors", 1.0]]
+    assert plan["selected_policy"]["dit_slots"] == 1
+    assert plan["selected_policy"]["attention_mode"] == "stream_kv"
+    assert plan["budget"]["allocator_cap_mib"] == 4096
+    assert plan["budget"]["pinned_budget_mib"] == 32
+    assert plan["budget"]["host_budget_mib"] == 8192
+    for flags in (["--lora", "a:bad"], ["--lora", "a:nan"], ["--host-budget-mib", "0"]):
+        with pytest.raises(SystemExit) as rejected:
+            cli.main(["plan", *args[:9], *flags])
+        assert rejected.value.code == 2

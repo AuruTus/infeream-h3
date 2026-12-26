@@ -32,7 +32,7 @@ Set `H3_TEST_Q8_PACK` as well as `H3_TEST_PACK` when running all trained tests. 
 
 ## Runtime synchronization
 
-The provisional Phase A pin is recorded in `UPSTREAM.lock`. Use `python scripts/sync_upstream.py check --source /path/to/infeream` before and after a pin change. The community owns the command router, private Q4 child invocation, video input requirements in the CLI and request contract, and image discovery in the inspection service and two query commands. Review each changed base against the next freeze and remove deviations when upstream supplies the same behavior.
+The provisional Phase A pin is recorded in `UPSTREAM.lock`. Use `python scripts/sync_upstream.py check --source /path/to/infeream` before and after a pin change. The community owns the command router, private Q4 child invocation, video input requirements in the CLI and request contract, image discovery in the inspection service and two query commands, direct image LoRA and budget options, and video projection precision checks and host slot forwarding. Review each changed base against the next freeze and remove deviations when upstream supplies the same behavior.
 
 Streaming implementations live in `infeream.runtime.streaming`. The private image workers and recommendation launcher live in `infeream.workflows.h3_image.probing`. The top-level worker aliases support subprocess entry. Keep the public API in `infeream.api` and all benchmark, conversion and research tools upstream.
 

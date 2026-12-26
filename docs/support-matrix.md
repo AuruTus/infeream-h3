@@ -25,6 +25,8 @@ Q8 edits stream their wider packed weights through one FP32 dense block slot. Th
 
 The direct CLI profile supplies 3584 MiB allocator, 24 MiB pinned and 7168 MiB host budgets. Slot selection depends on those budgets. In version 1 TOML, supply all three under `[budget]` as `allocator_cap_mib`, `pinned_budget_mib` and `host_budget_mib`. Put ordered paths in `[request]` as `references = ["source.png", "style.png"]`. A single `reference_image` also works. Use one representation per request. Planning opens each reference and checks the first picture against the requested aspect ratio.
 
+Direct image requests accept `--allocator-cap-mib`, `--pinned-budget-mib`, `--host-budget-mib` and `--dit-slots` to override profile defaults. For pruned images, repeat `--lora PATH[:STRENGTH]` in application order. The default strength is 1. The planner validates the adapter headers against the denoiser. GGUF profiles support the allocator override and retain their own planner restrictions.
+
 In `capabilities --json`, use `tasks.<task>.profiles.<denoiser>` to find valid precision and decoder choices. The task lists summarize all denoisers. For an exact edit assessment, pass `--task reference_edit`, `--denoiser`, the target dimensions and each `--reference-image`. The shared policy schema retains GGUF defaults for compatibility. FC1 overrides, GGUF cache settings and tile assemblies have no role in pruned execution. The planner rejects TF32 and non-native assemblies. A supported pruned plan reports static admission as `not_evaluated`. Version 1 numerical receipts cover GGUF only.
 
 ## Video and audio
@@ -38,7 +40,7 @@ In `capabilities --json`, use `tasks.<task>.profiles.<denoiser>` to find valid p
 | Reference-to-video | Ref2VA checkpoint and full encoder VAE. Repeat `--reference-image` or `--reference-video` without keyframes. Images precede videos, retaining order in each group. Video references use the longest available 1, 5 or 22 frame prefix and ignore sound. |
 | Generated audio | Supply `--audio-vae-checkpoint` with `--output-wav` for 32 kHz stereo PCM, `--output-mp4` for muxed sound, or both. |
 
-`--max-bytes` bounds the logical tensor estimate. Use `--device-bytes`, `--pinned-bytes` and `--host-bytes` for separate pool limits. The JSON plan includes phase envelopes and scheduling decisions. Estimates do not guarantee device availability. Use a fresh output directory and keep all output paths separate from inputs. The run report includes hashes of encoded PNG frames and, when requested, the WAV file. MP4 uses ffmpeg if available and PyAV otherwise.
+`--max-bytes` bounds the logical tensor estimate. Use `--device-bytes`, `--pinned-bytes` and `--host-bytes` for separate pool limits. Set `--host-weight-slots` to control host staging (default 2). Optional `--precision pruned-int8` or `--precision pruned-bf16` verifies all main block projection weights at planning and revalidation. Use `--dtype bfloat16` for BF16 compute, including INT8 weights with BF16 activations. Repeat `--lora PATH[:STRENGTH]` for compatible video adapters. The JSON plan includes phase envelopes and scheduling decisions. Estimates do not guarantee device availability. Use a fresh output directory and keep all output paths separate from inputs. The run report includes hashes of encoded PNG frames and, when requested, the WAV file. MP4 uses ffmpeg if available and PyAV otherwise.
 
 The provisional runtime has CPU fixture coverage. The following measurements apply only to the listed earlier revisions.
 
