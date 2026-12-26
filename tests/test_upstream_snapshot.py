@@ -155,6 +155,7 @@ def test_pin_uses_committed_bytes_and_dependency_closure(
     "target",
     [
         "infeream.cli.commands.research",
+        "infeream.workflows.h3_video.scheduler",
         "infeream.api.benchmark",
         "infeream.workflows.h3_image.measured_policy",
         "infeream.adapters.h3.image_int8_convert",
@@ -191,6 +192,7 @@ def test_community_ownership_and_runtime_entrypoints() -> None:
         "infeream/application/contracts.py",
         "infeream/application/service.py",
         "infeream/workflows/h3_video/request.py",
+        "infeream/workflows/h3_video/sampler.py",
         "infeream/cli/commands/request.py",
         "infeream/cli/commands/video.py",
         "infeream/application/inspection.py",
@@ -207,7 +209,6 @@ def test_community_ownership_and_runtime_entrypoints() -> None:
         "infeream/workflows/h3_image/session.py",
         "infeream/workflows/h3_image/edit_decoder.py",
         "infeream/workflows/h3_image/bf16_request.py",
-        "infeream/workflows/h3_video/scheduler.py",
         "infeream/workflows/h3_video/audio.py",
         "infeream/runtime/streaming/ring.py",
         *(

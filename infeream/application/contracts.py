@@ -393,9 +393,8 @@ class VideoPhaseEnvelope:
 class VideoPlan:
     """Logical host plus device estimate, excluding allocator and backend overhead.
 
-    The effective scheduling policy, joint model version, width cap, cache
-    counts and streaming controls participate in pre-CUDA revalidation.
-    A width cap permits narrower groups or staged fallback at execution.
+    Revalidation checks the greedy cache placement and memory budgets.
+    The streaming diagnostics retain their existing fields for report readers.
     """
 
     request: VideoRequest
@@ -417,7 +416,7 @@ class VideoPlan:
     resident_attention_bytes: int = 0
     persistent_weight_reader: bool = False
     resident_max_heads: int | None = None
-    scheduling_policy: Literal["greedy", "joint"] = "greedy"
+    scheduling_policy: Literal["greedy"] = "greedy"
     schedule_model_version: str | None = None
 
     @property

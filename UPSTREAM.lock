@@ -149,7 +149,6 @@
     "infeream/workflows/h3_video/flow.py": "4e116146ee5bd00670545f422ce5c7d0c9d64e89e3710f03365fa54b3214e89f",
     "infeream/workflows/h3_video/request.py": "75bcde5739fabc349feece01207a5edd741cc661d31a4f6a03593791799ceca2",
     "infeream/workflows/h3_video/sampler.py": "dee1c9b4b9a7fa829730ee704af47d7ac850983eac96c9a65541ae73b5b05772",
-    "infeream/workflows/h3_video/scheduler.py": "6d85bbbe4e2e2a3fcd543fd6409754e98ca2a53f97cd709ccd8669fa912e36b0",
     "infeream/workflows/h3_video/temporal_kv.py": "20c60274f46160d30582e4cd517e5a6484e2961087bd41aa517644b98489b80f",
     "infeream/workflows/h3_video/token_merge.py": "260fbe042459229a0fe643acdceeedfb7a3fd2bb63a26d9e563f4102985e1cdc",
     "infeream/workflows/image_decoder.py": "7989dfaeb76b896bad738a804e06d9395c4ff4504728a4ecf76d4199c9573cfe",
@@ -157,7 +156,7 @@
     "infeream/workflows/stream_image.py": "d5770ab05f5ae385de477303b8969251b1c7d9ff045993219775d7165b6b8c75"
   },
   "deviations": {
-    "infeream/application/contracts.py": "7b1c3510b8c8e20190f08c3e138fb208af56256eae1b833a5004e947bf8d6745",
+    "infeream/application/contracts.py": "85691a3fec0251aa69a5173c9fb7069a53b7bffa8be578bbbe5c46f6f0f7d600",
     "infeream/application/inspection.py": "9c089ddf1c4baca7f41e2c403d254f046e4fba9d3ccd2e841666ac6c0d075d02",
     "infeream/application/service.py": "0eba46796c7ba3fc212263f1e80cccd7410196519e3145996491983c1fcb3d69",
     "infeream/cli/commands/capabilities.py": "421539836304ed0b01d0da46607afd6ee9ffb6cc2ce61707ca1b27e2cc7ac08e",
@@ -166,7 +165,8 @@
     "infeream/cli/commands/video.py": "a297efca4c738632b6232a15c55218506075b488bbcbdc3e1bfeedb1cbf355db",
     "infeream/cli/router.py": "9fd375aba971b296a0e6a63427ad7dc5fe66e974718eff50a8ec5ac875a9ac4f",
     "infeream/workflows/h3_image/probing/recommended.py": "371cfd9373b987244326c78e38c02f0c110272709e3b150869ca023a131fb276",
-    "infeream/workflows/h3_video/request.py": "de88605a29827f2440342a030ca6da13ac57b09cd913e7071f8c454c957b54d9"
+    "infeream/workflows/h3_video/request.py": "b059d6dd9027bad54494ae1ea2f0c5ef6c1890f3e700a1fd3d8ad6bbc8320f78",
+    "infeream/workflows/h3_video/sampler.py": "7f14d36a3789bd9e7468c50273c9b2ed5f3e9f76d011d38eb8ee193c78e73229"
   },
   "additions": {}
 }

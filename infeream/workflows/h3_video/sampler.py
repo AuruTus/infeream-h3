@@ -4,7 +4,6 @@ import math
 import os
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
@@ -59,10 +58,6 @@ from infeream.workflows.h3_video.block import (
     run_video_block,
 )
 from infeream.workflows.h3_video.flow import VISUAL_TIME, FlowClock, native_velocity
-from infeream.workflows.h3_video.scheduler import (
-    SchedulingPolicy,
-    VideoResearchOverrides,
-)
 from infeream.workflows.h3_video.temporal_kv import temporal_kv_attention
 from infeream.workflows.h3_video.token_merge import (
     DEFAULT_TOKEN_MERGE_POLICY,
@@ -123,10 +118,8 @@ class VideoResidencyPlan:
 
     vram_blocks: int = 0
     host_blocks: int = 0
-    resident_attention_bytes: int = 0
     pinned_host_blocks: int = 0
     pageable_host_blocks: int = 0
-    resident_max_heads: int | None = None
 
     def __post_init__(self) -> None:
         if any(
@@ -134,16 +127,11 @@ class VideoResidencyPlan:
             for n in (
                 self.vram_blocks,
                 self.host_blocks,
-                self.resident_attention_bytes,
                 self.pinned_host_blocks,
                 self.pageable_host_blocks,
             )
         ):
-            raise ValueError("Expected nonnegative integer residency counts and bytes")
-        if self.resident_max_heads is not None and (
-            type(self.resident_max_heads) is not int or self.resident_max_heads < 1
-        ):
-            raise ValueError("resident_max_heads must be a positive integer or None")
+            raise ValueError("Expected nonnegative integer residency counts")
         if (
             self.host_blocks
             and self.pinned_host_blocks == 0
@@ -154,81 +142,6 @@ class VideoResidencyPlan:
             raise ValueError(
                 "host_blocks must equal pinned_host_blocks + pageable_host_blocks"
             )
-
-
-_RESEARCH_VIDEO_OVERRIDES: ContextVar[VideoResearchOverrides | None] = ContextVar(
-    "infeream_h3_video_research_overrides", default=None
-)
-
-
-def active_research_video_overrides() -> VideoResearchOverrides | None:
-    """Return the active research-only override scope, or None."""
-    return _RESEARCH_VIDEO_OVERRIDES.get()
-
-
-@contextmanager
-def research_video_overrides(
-    *,
-    max_resident_heads: int | None = None,
-    max_vram_blocks: int | None = None,
-    max_pinned_host_blocks: int | None = None,
-    max_pageable_host_blocks: int | None = None,
-    scheduling_policy: SchedulingPolicy | None = None,
-) -> Generator[VideoResearchOverrides]:
-    """Bind downward-only research caps and scheduling policy for this context."""
-    overrides = VideoResearchOverrides(
-        max_resident_heads=max_resident_heads,
-        max_vram_blocks=max_vram_blocks,
-        max_pinned_host_blocks=max_pinned_host_blocks,
-        max_pageable_host_blocks=max_pageable_host_blocks,
-        scheduling_policy=scheduling_policy,
-    )
-    token = _RESEARCH_VIDEO_OVERRIDES.set(overrides)
-    try:
-        yield overrides
-    finally:
-        _RESEARCH_VIDEO_OVERRIDES.reset(token)
-
-
-def parse_sm89_r1_bytes() -> int:
-    """Read an unsigned decimal byte count. Unset disables the hint."""
-    raw = os.environ.get("INFEREAM_SM89_R1")
-    if raw is None:
-        return 0
-    if not raw.isascii() or not raw.isdecimal():
-        raise ValueError(
-            f"INFEREAM_SM89_R1 must be a nonnegative integer byte count, got {raw!r}"
-        )
-    try:
-        return int(raw)
-    except ValueError as error:
-        raise ValueError("INFEREAM_SM89_R1 byte count is too long") from error
-
-
-def parse_sm89_r3_enabled() -> bool:
-    """Parse INFEREAM_SM89_R3 as a strict flag (unset/''/'0' -> False, '1' -> True)."""
-    raw = os.environ.get("INFEREAM_SM89_R3")
-    if raw in (None, "", "0"):
-        return False
-    if raw == "1":
-        return True
-    raise ValueError(f"INFEREAM_SM89_R3 must be '0', '1', or empty/unset, got {raw!r}")
-
-
-@dataclass(frozen=True)
-class VideoStreamingSettings:
-    """Snapshot streaming controls and research caps once per request."""
-
-    attention_hint_bytes: int = field(init=False, default_factory=parse_sm89_r1_bytes)
-    persistent_weight_reader: bool = field(
-        init=False, default_factory=parse_sm89_r3_enabled
-    )
-    overrides: VideoResearchOverrides = field(
-        init=False,
-        default_factory=lambda: (
-            active_research_video_overrides() or VideoResearchOverrides()
-        ),
-    )
 
 
 @dataclass(frozen=True)
@@ -363,8 +276,6 @@ class _TeaCache:
 class _BlockOptions(TypedDict, total=False):
     attention_fn: AttentionFn | None
     chunked_attention: AttentionFn
-    resident_bytes: int
-    resident_max_heads: int | None
     loras: BlockLoras
 
 
@@ -583,7 +494,6 @@ def sample_video(
     host_weight_slots: int = _HOST_SLOTS,
     adaptive: AdaptiveSchedule | None = None,
     kv_correction: bool | None = None,
-    streaming: VideoStreamingSettings | None = None,
 ) -> VideoLatents:
     """Run the velocity-Euler loop and return fresh, unpacked CPU latents.
 
@@ -597,7 +507,7 @@ def sample_video(
     input latent dtype. Strided inputs are accepted and never mutated.
 
     The sampler owns the checkpoint descriptor and ring. The existing ring
-    owns tile buffers. Persistent readers fence reuse by event and drain on close.
+    owns tile buffers.
     Adaptive windows use device snapshots on the block stream. kv_correction=None
     merges full states, False/True compress only KV without/with log multiplicity.
     host_weight_slots defaults to two for double buffering; one is supported
@@ -607,7 +517,6 @@ def sample_video(
     """
     if type(host_weight_slots) is not int or host_weight_slots < 1:
         raise ValueError("host_weight_slots must be an integer >= 1")
-    streaming = streaming or VideoStreamingSettings()
     exact = resolve_video_geometry(geometry.width, geometry.height, geometry.frames)
     if geometry != exact:
         raise ValueError("Video geometry does not match the exact target grid")
@@ -635,7 +544,6 @@ def sample_video(
             host_weight_slots,
             adaptive=adaptive,
             kv_correction=kv_correction,
-            persistent=streaming.persistent_weight_reader,
         )
 
 
@@ -654,8 +562,6 @@ def _sample_video(
     host_weight_slots: int = _HOST_SLOTS,
     adaptive: AdaptiveSchedule | None = None,
     kv_correction: bool | None = None,
-    *,
-    persistent: bool,
 ) -> VideoLatents:
     schedule = tuple(sigmas)
     if adaptive is not None:
@@ -866,10 +772,6 @@ def _sample_video(
                     num_blocks=checkpoint.num_layers,
                 )
                 if chunked_attention is not None:
-                    if residency.resident_attention_bytes and idx is not None:
-                        options["resident_bytes"] = residency.resident_attention_bytes
-                        if residency.resident_max_heads is not None:
-                            options["resident_max_heads"] = residency.resident_max_heads
                     options["chunked_attention"] = (
                         exact_stream
                         if exact and exact_stream is not None
@@ -1147,12 +1049,6 @@ def _sample_video(
                             ring,
                             fd,
                             matrices=checkpoint.matrices[block],
-                            next_matrices=(
-                                checkpoint.matrices[checkpoint.block_names[idx + 1]]
-                                if persistent and idx + 1 < checkpoint.num_layers
-                                else None
-                            ),
-                            direct_capture=persistent,
                             scales=scales,
                             convrot=entry.convrot if entry else rotations(block),
                             capture=entry,
@@ -1259,7 +1155,6 @@ def _sample_video(
                 device=device,
                 host_slots=host_weight_slots,
                 device_slots=_DEVICE_SLOTS,
-                persistent=persistent,
                 profiler=stats.ring_profile if stats is not None else None,
             )
             with _closing(cache.clear), _closing(ring.close):

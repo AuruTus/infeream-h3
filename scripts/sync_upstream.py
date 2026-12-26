@@ -37,6 +37,9 @@ def closure(files: dict[str, bytes]) -> list[str]:
         name = pending.pop()
         if name in seen:
             continue
+        # The upstream joint scheduler is only used for video ablations.
+        if name == "infeream.workflows.h3_video.scheduler":
+            raise ValueError(f"Checkout-only runtime dependency: {name}")
         if set(name.split(".")) & {
             "research",
             "benchmarks",

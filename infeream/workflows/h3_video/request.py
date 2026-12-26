@@ -23,9 +23,8 @@ from infeream.adapters.h3.video_geometry import (
     VideoGeometry,
     resolve_video_geometry,
 )
-from infeream.adapters.lora import LoraIndex, inspect_video_loras
+from infeream.adapters.lora import inspect_video_loras
 from infeream.module.codecs.visual import VideoCodec, VideoCodecConfig
-from infeream.module.denoisers.video_stream_block import plan_resident_group
 from infeream.planning.loop import pinned_allocation_bytes
 from infeream.planning.resources import (
     AdmissionDecision,
@@ -77,14 +76,7 @@ from infeream.workflows.h3_video.sampler import (
     VideoResidencyPlan,
     VideoSamplerInputs,
     VideoSamplerStats,
-    VideoStreamingSettings,
-    active_research_video_overrides,
     sample_video,
-)
-from infeream.workflows.h3_video.scheduler import (
-    SchedulingPolicy,
-    VideoResearchOverrides,
-    select_joint_video_schedule,
 )
 from infeream.workflows.h3_video.token_merge import (
     DEFAULT_TOKEN_MERGE_POLICY,
@@ -126,9 +118,6 @@ class VideoRequestSpec:
     reference_images: tuple[Path, ...] = ()
     reference_videos: tuple[Path, ...] = ()
     profile_ring: bool = False
-    # A reusable spec reads the environment at admission. A prepared request
-    # carries that snapshot through execution, including the second estimate.
-    streaming: VideoStreamingSettings | None = None
 
     def __post_init__(self) -> None:
         if type(self.host_weight_slots) is not int or self.host_weight_slots < 1:
@@ -214,7 +203,7 @@ class VideoAdmissionEstimate:
     resident_attention_bytes: int = 0
     persistent_weight_reader: bool = False
     resident_max_heads: int | None = None
-    scheduling_policy: SchedulingPolicy = "greedy"
+    scheduling_policy: Literal["greedy"] = "greedy"
     schedule_model_version: str | None = None
 
     @property
@@ -356,7 +345,6 @@ def plan_video_residency(
     device_cache_limit: int | None = None,
     base_sampling_pinned: int = 0,
     base_sampling_logical: int | None = None,
-    overrides: VideoResearchOverrides | None = None,
 ) -> VideoResidencyPlan:
     """Prefer device, then pinned, then pageable blocks under all caps.
 
@@ -381,12 +369,7 @@ def plan_video_residency(
         if budget.host_bytes is not None
         else 0
     )
-    overrides = (
-        overrides or active_research_video_overrides() or VideoResearchOverrides()
-    )
     vram = min(slots, device_free // charge)
-    if overrides.max_vram_blocks is not None:
-        vram = min(vram, overrides.max_vram_blocks)
     remaining = slots - vram
     pinned_host = 0
     if budget.pinned_bytes is not None and remaining:
@@ -395,53 +378,14 @@ def plan_video_residency(
         if budget.host_bytes is not None:
             pinned_free = min(pinned_free, host_free)
         pinned_host = min(remaining, pinned_free // pinned_charge)
-        if overrides.max_pinned_host_blocks is not None:
-            pinned_host = min(pinned_host, overrides.max_pinned_host_blocks)
         host_free = max(0, host_free - pinned_host * pinned_charge)
     pageable_host = min(remaining - pinned_host, host_free // charge)
-    if overrides.max_pageable_host_blocks is not None:
-        pageable_host = min(pageable_host, overrides.max_pageable_host_blocks)
     return VideoResidencyPlan(
         vram,
         pinned_host + pageable_host,
         pinned_host_blocks=pinned_host,
         pageable_host_blocks=pageable_host,
-        resident_max_heads=overrides.max_resident_heads,
     )
-
-
-def _resident_attention_live(
-    checkpoint: VideoCheckpointIndex,
-    policy: AttentionPolicy,
-    adapters: tuple[LoraIndex, ...],
-    *,
-    hint: int,
-    tokens: int,
-    retained_device: int,
-) -> int | None:
-    """Bytes live at group selection, or None for an ineligible request."""
-    if (
-        hint <= 0
-        or checkpoint.dtype != torch.bfloat16
-        or policy.mode != "sparse_stream_kv"
-        or policy.kv_dtype != "bf16"
-        or any(
-            spec.target.endswith(".attn.qkv_proj")
-            for adapter in adapters
-            for spec in adapter.specs
-        )
-    ):
-        return None
-    # Text refiners use exact streaming. Only main blocks select resident groups.
-    projections = [checkpoint.matrices[name]["qkv"] for name in checkpoint.block_names]
-    if any(matrix.dtype != torch.int8 for matrix in projections):
-        return None
-    h = checkpoint.hidden
-    # The input hidden is retained. Its private residual, block gains and the
-    # assembled INT8 projection exist when the runtime queries live allocations.
-    residual = tokens * h * checkpoint.dtype.itemsize
-    gains = 2 * (h + checkpoint.head_dim) * checkpoint.dtype.itemsize
-    return retained_device + residual + gains + max(m.nbytes for m in projections)
 
 
 def estimate_video_request(
@@ -463,7 +407,6 @@ def estimate_video_request(
     vae_streaming: bool = False,
     audio_vae_checkpoint: Path | None = None,
     conditioning_spans: tuple[ResourceSpan, ...] = (),
-    streaming: VideoStreamingSettings | None = None,
 ) -> VideoAdmissionEstimate:
     """Estimate logical tensor peaks with the selected attention and D1's 256-row FFN.
 
@@ -480,7 +423,6 @@ def estimate_video_request(
     g = resolve_video_geometry(geometry.width, geometry.height, geometry.frames)
     if g != geometry or steps < 1:
         raise ValueError("Expected exact geometry and positive sampling steps")
-    streaming = streaming or VideoStreamingSettings()
     if (
         attention_policy.mode != "dense"
         and torch.device(device).type == "cuda"
@@ -862,116 +804,29 @@ def estimate_video_request(
         for row in PhasePlan(phases, tuple(spans)).envelopes
         if row.phase == "sampling"
     )
-    overrides = streaming.overrides
-    hint = streaming.attention_hint_bytes if cuda else 0
-    live = _resident_attention_live(
+    residency = plan_video_residency(
         checkpoint,
-        attention_policy,
-        adapters,
-        hint=hint,
-        tokens=tokens,
-        retained_device=retained_weights + activations + lora_bytes,
+        base.device_bytes,
+        base.host_bytes,
+        budget,
+        steps=steps,
+        device=device,
+        base_sampling_pinned=base.pinned_bytes,
+        base_sampling_logical=sampling,
     )
-    decision = None
-    if live is not None and overrides.scheduling_policy == "joint":
-        device_reserve, host_reserve = _cache_reserves(h, budget.device_bytes)
-        charge = _resident_block_bytes(checkpoint)
-        decision = select_joint_video_schedule(
-            tokens=tokens,
-            hidden=h,
-            inner=i,
-            head_dim=checkpoint.head_dim,
-            num_layers=checkpoint.num_layers,
-            steps=steps,
-            block_bytes=charge,
-            pinned_block_bytes=_resident_pinned_block_bytes(checkpoint),
-            device_reserve=device_reserve,
-            host_reserve=host_reserve,
-            live_at_group_select=live,
-            base_sampling_device=base.device_bytes,
-            base_sampling_pinned=base.pinned_bytes,
-            base_sampling_host=base.host_bytes,
-            base_sampling_logical=sampling,
-            hint=hint,
-            device_bytes=budget.device_bytes,
-            pinned_bytes=budget.pinned_bytes,
-            host_bytes=budget.host_bytes,
-            max_bytes=budget.max_bytes,
-            r3_enabled=streaming.persistent_weight_reader,
-            max_resident_heads=overrides.max_resident_heads,
-            max_vram_blocks=overrides.max_vram_blocks,
-            max_pinned_host_blocks=overrides.max_pinned_host_blocks,
-            max_pageable_host_blocks=overrides.max_pageable_host_blocks,
-        )
-        # Split the winning charges into spans without a second placement pass.
-        chosen = decision.selected
-        max_heads = chosen.resident_heads or None
-        use_resident = max_heads is not None
-        vram = chosen.vram_blocks
-        pinned_host = chosen.pinned_host_blocks
-        pageable_host = chosen.pageable_host_blocks
-        device_cache = vram * charge
-        expansion = chosen.device_bytes - base.device_bytes - device_cache
-        pinned_cache = chosen.pinned_bytes - base.pinned_bytes
-        pageable_cache = chosen.host_bytes - base.host_bytes - pinned_cache
-        sampling = chosen.logical_bytes
-    else:
-        max_heads = overrides.max_resident_heads
-        resident_peak = 0
-        if live is not None:
-            ceiling = min(hint, budget.max_bytes - sampling + base.device_bytes)
-            if budget.device_bytes is not None:
-                ceiling = min(ceiling, budget.device_bytes)
-            group, group_scratch = plan_resident_group(
-                tokens, h, i, checkpoint.head_dim, ceiling - live, max_heads=max_heads
-            )
-            if group:
-                resident_peak = live + group_scratch
-        use_resident = resident_peak > 0
-        expansion = max(0, resident_peak - base.device_bytes)
-        residency = plan_video_residency(
-            checkpoint,
-            base.device_bytes + expansion,
-            base.host_bytes,
-            budget,
-            steps=steps,
-            device=device,
-            # Cached weights remain live even inside the staged peak.
-            device_cache_limit=hint - resident_peak if use_resident else None,
-            base_sampling_pinned=base.pinned_bytes,
-            base_sampling_logical=sampling + expansion,
-            overrides=overrides,
-        )
-        vram = residency.vram_blocks
-        pinned_host = residency.pinned_host_blocks
-        pageable_host = residency.pageable_host_blocks
-        charge = (
-            _resident_block_bytes(checkpoint) if vram or residency.host_blocks else 0
-        )
-        device_cache = vram * charge
-        pinned_cache = (
-            pinned_host * _resident_pinned_block_bytes(checkpoint) if pinned_host else 0
-        )
-        pageable_cache = pageable_host * charge
-        sampling += expansion + (vram + residency.host_blocks) * charge
-
-    host = pinned_host + pageable_host
-    if expansion:
-        # These are alternative peaks. Preserve the full CPU-bank fallback.
-        add(
-            "resident attention headroom",
-            Pool.DEVICE,
-            expansion,
-            "workspace",
-            "sampling",
-        )
+    vram = residency.vram_blocks
+    host = residency.host_blocks
+    pinned_host = residency.pinned_host_blocks
+    pageable_host = residency.pageable_host_blocks
+    charge = _resident_block_bytes(checkpoint) if vram or host else 0
+    sampling += (vram + host) * charge
     if vram:
-        add("resident device blocks", Pool.DEVICE, device_cache, "weights", "sampling")
+        add("resident device blocks", Pool.DEVICE, vram * charge, "weights", "sampling")
     if pinned_host:
         add(
             "resident pinned host blocks",
             Pool.PINNED,
-            pinned_cache,
+            pinned_host * _resident_pinned_block_bytes(checkpoint),
             "weights",
             "sampling",
         )
@@ -979,7 +834,7 @@ def estimate_video_request(
         add(
             "resident pageable host blocks",
             Pool.PAGEABLE,
-            pageable_cache,
+            pageable_host * charge,
             "weights",
             "sampling",
         )
@@ -1024,45 +879,12 @@ def estimate_video_request(
         host,
         pinned_host,
         pageable_host,
-        persistent_weight_reader=streaming.persistent_weight_reader,
-        resident_max_heads=max_heads if use_resident else None,
-        scheduling_policy=decision.policy if decision else "greedy",
-        schedule_model_version=decision.model_version if decision else None,
     )
     if estimate.peak_bytes > budget.max_bytes:
         raise MemoryError(
             f"Video budget {budget.max_bytes} bytes exceeded: conditioning={conditioning_bytes}, sampling={sampling}, decode={decode}"
         )
-    if use_resident:
-        # Even inside the staged peak a changed hint can change dispatch.
-        # Save the effective cap. A disabled or ineligible hint stays inert.
-        estimate = replace(
-            estimate,
-            resident_attention_bytes=_resident_attention_limit(
-                estimate, budget, streaming=streaming
-            ),
-        )
     return estimate
-
-
-def _resident_attention_limit(
-    estimate: VideoAdmissionEstimate,
-    budget: VideoBudget,
-    *,
-    cuda: bool = True,
-    streaming: VideoStreamingSettings | None = None,
-) -> int:
-    """Keep resident groups within the admitted sampling envelope."""
-    requested = (streaming or VideoStreamingSettings()).attention_hint_bytes
-    if not cuda or not requested or estimate.admission is None:
-        return 0
-    sampling = next(
-        row for row in estimate.admission.envelopes if row.phase == "sampling"
-    )
-    # max_bytes counts unrounded host slots, unlike the host domain envelope.
-    host = estimate.sampling_bytes - sampling.device_bytes
-    limit = min(requested, sampling.device_bytes, budget.max_bytes - host)
-    return limit if budget.device_bytes is None else min(limit, budget.device_bytes)
 
 
 def _export_media(
@@ -1100,7 +922,6 @@ def run_video_request(
     conditioning_spans: tuple[ResourceSpan, ...] = (),
 ) -> VideoExecutionResult:
     """Admit before loading weights. A stock VAE takes precedence over the supplied codec."""
-    streaming = spec.streaming or VideoStreamingSettings()
     recorder = StageRecorder(
         "cuda" in (torch.device(spec.device).type, spec.vae_device)
     )
@@ -1132,7 +953,6 @@ def run_video_request(
         vae_streaming=spec.vae_streaming,
         audio_vae_checkpoint=spec.audio_decoder,
         conditioning_spans=conditioning_spans,
-        streaming=streaming,
     )
     stats = VideoSamplerStats()
     if spec.profile_ring:
@@ -1158,14 +978,11 @@ def run_video_request(
             token_merge_policy=spec.token_merge_policy,
             host_weight_slots=spec.host_weight_slots,
             device=spec.device,
-            streaming=streaming,
             residency=VideoResidencyPlan(
                 estimate.resident_vram_blocks,
                 estimate.resident_host_blocks,
-                resident_attention_bytes=estimate.resident_attention_bytes,
                 pinned_host_blocks=estimate.resident_pinned_host_blocks,
                 pageable_host_blocks=estimate.resident_pageable_host_blocks,
-                resident_max_heads=estimate.resident_max_heads,
             ),
         )
     sampled = perf_counter()
@@ -1327,8 +1144,6 @@ def prepare_synthetic_video(
 ) -> SyntheticVideo:
     """Admit with shape-only inputs before allocating noise or opening CUDA."""
     g = resolve_video_geometry(spec.width, spec.height, spec.frames)
-    if spec.streaming is None:
-        spec = replace(spec, streaming=VideoStreamingSettings())
     if audio_tokens is not None and audio_tokens != 2 * g.audio_t:
         raise ValueError(
             f"Expected {2 * g.audio_t} packed stereo audio tokens for {g.frames} frames"
@@ -1494,7 +1309,6 @@ def prepare_synthetic_video(
         vae_streaming=spec.vae_streaming,
         audio_vae_checkpoint=spec.audio_decoder,
         conditioning_spans=conditioning_spans,
-        streaming=spec.streaming,
     )
     return SyntheticVideo(
         spec, budget, estimate, shapes, codec, prompt, conditioning_spans

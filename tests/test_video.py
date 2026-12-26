@@ -296,3 +296,41 @@ def test_video_storage_and_host_slots(assets, tmp_path, capsys):
         ]
     )
     assert json.loads(capsys.readouterr().out)["request"]["precision"] == "pruned-bf16"
+
+
+def test_community_video_schedule_ignores_research_controls(
+    assets, tmp_path, monkeypatch
+):
+    import infeream.api
+    from infeream.workflows.h3_video import request, sampler
+
+    for module in (infeream.api, sampler, request):
+        assert not hasattr(module, "research_video_overrides")
+        assert not hasattr(module, "active_research_video_overrides")
+
+    checkpoint = tmp_path / "bf16.safetensors"
+    _write_denoiser(checkpoint, bf16=True)
+    spec = VideoRequest(
+        checkpoint,
+        tmp_path / "frames",
+        prompt="moving clouds",
+        text_encoder_pack=assets,
+        vae_checkpoint=assets / "vae.safetensors",
+        device="cuda",
+        dtype="bfloat16",
+        device_bytes=1 << 30,
+        host_weight_slots=1,
+    )
+    monkeypatch.delenv("INFEREAM_SM89_R1", raising=False)
+    monkeypatch.delenv("INFEREAM_SM89_R3", raising=False)
+    with patch("torch.cuda._lazy_init", side_effect=AssertionError("CUDA initialized")):
+        baseline = plan_video(spec)
+        assert baseline.scheduling_policy == "greedy"
+        assert baseline.resident_vram_blocks == 2
+        assert baseline.resident_attention_bytes == 0
+        assert not baseline.persistent_weight_reader
+        assert plan_video(replace(spec, device_bytes=None)).resident_vram_blocks == 0
+        for hint, reader in (("1073741824", "1"), ("invalid", "invalid")):
+            monkeypatch.setenv("INFEREAM_SM89_R1", hint)
+            monkeypatch.setenv("INFEREAM_SM89_R3", reader)
+            assert plan_video(spec) == baseline
