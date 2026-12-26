@@ -1,6 +1,6 @@
-# Infeream H3 Generate and Edit
+# Infeream H3 for ComfyUI
 
-Run the installed H3 CLI from ComfyUI on Linux or WSL. The node uses ComfyUI's existing IMAGE, PyTorch, NumPy and Pillow installation. Install the H3 wheel and its dependencies in a separate Python 3.12 environment and prepare one compatible H3 model pack.
+Run the installed H3 CLI from ComfyUI on Linux or WSL. The nodes use ComfyUI’s existing PyTorch, NumPy and Pillow installation. Video requires the native VIDEO contract and PyAV available in ComfyUI 0.48.0. Install the H3 wheel and its dependencies in a separate Python 3.12 environment and prepare one compatible H3 model pack.
 
 From a shell, set the runtime paths and link the node into ComfyUI. Start or restart ComfyUI with its usual Python environment and these exported variables.
 
@@ -10,7 +10,7 @@ export INFEREAM_H3_PACK=/absolute/path/to/model-pack
 ln -sT /path/to/infeream-h3/comfyui/comfyui_infeream /path/to/ComfyUI/custom_nodes/comfyui_infeream
 ```
 
-**Upgrading an existing link.** Stop ComfyUI and use `readlink` to verify which link in `custom_nodes` points to the previous H3 checkout. Repoint that link to `/path/to/infeream-h3/comfyui/comfyui_infeream`. You can keep its existing name. Keep only one installation, restart ComfyUI and verify that Generate, Edit and the original Generate / Edit each appear once. If you roll back H3, restore the link target for that revision.
+**Upgrading an existing link.** Stop ComfyUI and use `readlink` to verify which link in `custom_nodes` points to the previous H3 checkout. Repoint that link to `/path/to/infeream-h3/comfyui/comfyui_infeream`. You can keep its existing name. Keep only one installation, restart ComfyUI and install the matching H3 wheel and verify that Generate, Edit, Generate / Edit, Video Generate and Runtime Settings each appear once. If you roll back H3, restore the link target for that revision.
 
 Optionally set `INFEREAM_H3_TIMEOUT_SECONDS` to a positive wall-clock limit per CLI invocation. By default the node waits for completion. A timeout or ComfyUI cancellation terminates the CLI and its worker group.
 
@@ -36,9 +36,27 @@ infeream capabilities --task text_to_image --pack "$INFEREAM_H3_PACK" \
 
 **Migrating a saved workflow.** The original **Infeream H3 Generate / Edit** mapping retains its inputs and widget order. For text generation, copy the prompt, seed, resolution, ratio and denoiser to Generate. For editing, reconnect the reference image and copy the prompt, seed, resolution, denoiser, FC1 precision and decoder to Edit. The old aspect-ratio widget applied only to text generation. Reconnect the image and runtime report outputs in the same order.
 
+## Video and audio
+
+Under **video/infeream**, add **Infeream H3 Video Generate**. Enter the video denoiser and VAE checkpoint paths, either absolute or relative to `INFEREAM_H3_PACK`. The pack also supplies the text encoder. Choose the precision of the checkpoint's main projections and the separate compute dtype. INT8 weights can use BF16 compute. Select VAE device, precision and optional VAE streaming independently. The node checks the exact request with `infeream video --plan-only` before rendering.
+
+Enter a prompt, dimensions in multiples of 32, frame count (1, 5, 22, 39 or another 5 + 17k), seed, steps and sigma shift. The advanced `max_mib` widget bounds the logical tensor estimate across pools. Compatible LoRAs use the same ordered list syntax as images.
+
+| Conditioning | Optional sockets |
+|---|---|
+| Text | Leave visual inputs empty. |
+| Keyframes | Connect one RGB IMAGE to `first_frame`, `last_frame` or both. Two endpoints require multiple frames. |
+| Visual references | Connect an IMAGE batch to `reference_images` and/or VIDEO to `reference_video` and `additional_video`. Images come first, then the clips in socket order. Use a compatible reference checkpoint. |
+
+Both visual modes need a full encoder VAE and cannot be combined. A video reference uses up to 22 frames of the active host trim and crop. The CLI selects the longest supported prefix and ignores audio.
+
+Enable `generate_audio` and supply `audio_vae_checkpoint` for muxed audio, a separate WAV and a native AUDIO output. The node limits generated audio to ten minutes, checks the WAV digest and reads 32 kHz stereo PCM into a CPU float32 tensor shaped [1, 2, samples]. The WAV follows the rounded 40 Hz latent duration. The MP4 track is padded or trimmed to the video duration. With audio disabled the AUDIO value is absent. Leave it disconnected.
+
+Connect VIDEO to Save Video or Get Video Components. The file-backed output keeps the 24 fps MP4 in ComfyUI temporary storage after the request finishes. Enable `save_media` to export instead under a unique `output/infeream/` subdirectory. Connect an output node to run the graph. The STRING report includes diagnostics and published paths under `media.mp4` and `media.wav`. Paths inside the original plan describe temporary inputs and outputs. Staged references and checked PNG frames are removed after each request. Reports can contain prompts and local paths.
+
 ## Optional Runtime Settings
 
-Connect **Infeream H3 Runtime Settings** to `runtime_settings` to override default memory budgets in MiB. Zero and `auto` keep the installed defaults. GGUF uses only the device ceiling. Pruned images use dense streaming slots, pinned and host budgets and attention mode. Selecting one slot reduces staging needs. Sparse attention can change results. The planner decides whether a combination is supported.
+Connect **Infeream H3 Runtime Settings** to `runtime_settings` to override default memory budgets in MiB. Zero and `auto` keep the installed defaults. GGUF uses only the device ceiling. Pruned images use dense streaming slots, pinned and host budgets and attention mode. Video converts the three budgets to bytes and uses the selected number of host weight slots. Selecting one slot reduces staging needs. Sparse attention can change results. The planner decides whether a combination is supported.
 
 ## Distribution
 

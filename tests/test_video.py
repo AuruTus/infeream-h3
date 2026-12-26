@@ -26,7 +26,7 @@ _TEXT = 5
 _CURVE = 4
 
 
-def _write_denoiser(path: Path) -> None:
+def _write_denoiser(path: Path, *, bf16: bool = False) -> None:
     rng = torch.Generator().manual_seed(259)
 
     def rand(*shape: int) -> Tensor:
@@ -70,9 +70,12 @@ def _write_denoiser(path: Path) -> None:
     payload = bytearray()
     for name, tensor in weights.items():
         start = len(payload)
+        reduced = bf16 and name not in ("rope.inv_freq", "adaln_t_table")
+        if reduced:
+            tensor = tensor.bfloat16().view(torch.int16)
         payload.extend(tensor.numpy().tobytes())
         header[name] = {
-            "dtype": "F32",
+            "dtype": "BF16" if reduced else "F32",
             "shape": list(tensor.shape),
             "data_offsets": [start, len(payload)],
         }
@@ -279,3 +282,17 @@ def test_video_storage_and_host_slots(assets, tmp_path, capsys):
             main([*args, "--precision", precision])
         assert rejected.value.code == 2
         assert "projections do not match" in capsys.readouterr().err
+
+    bf16 = tmp_path / "model.safetensors"
+    _write_denoiser(bf16, bf16=True)
+    main(
+        [
+            *args,
+            f"--checkpoint={bf16}",
+            "--precision",
+            "pruned-bf16",
+            "--dtype",
+            "bfloat16",
+        ]
+    )
+    assert json.loads(capsys.readouterr().out)["request"]["precision"] == "pruned-bf16"

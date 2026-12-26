@@ -7,7 +7,7 @@ import sys
 from importlib.abc import MetaPathFinder
 from importlib.machinery import ModuleSpec
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +23,8 @@ for source in (
     "process.py",
     "settings.py",
     "references.py",
+    "video.py",
+    "media.py",
 ):
     if not (NODE / source).is_file():
         raise pytest.UsageError(f"Missing ComfyUI source file {NODE / source}")
@@ -66,6 +68,7 @@ def test_host_and_python_imports_share_node_classes(
         "InfereamH3Generate": host.InfereamH3Generate,
         "InfereamH3Edit": host.InfereamH3Edit,
         "InfereamH3RuntimeSettings": host.InfereamH3RuntimeSettings,
+        "InfereamH3VideoGenerate": host.InfereamH3VideoGenerate,
     }
     for node in (host.InfereamH3, host.InfereamH3Edit, host.InfereamH3Generate):
         assert node.RETURN_TYPES == ("IMAGE", "STRING")
@@ -159,7 +162,7 @@ elif args[0] == "plan":
                "reference_image":get("--reference-image")}
     policy = {"decoder":get("--decoder","native"),"fc1_precision":get("--fc1-precision","fp32_highest"),
               "dit_dtype":"fp32" if request["reference_image"] else "bf16","device":"cuda"}
-    print(json.dumps({"request":request,"selected_policy":policy,"capability":{"qualified":False},
+    print(json.dumps({"request":request,"selected_policy":policy,"capability":({"supported":False,"reasons":["ineligible"]} if os.getenv("REJECT") else {"qualified":False}),
                       "budget":{"allocator_cap_mib":3072}}))
 else:
     from PIL import Image
@@ -500,6 +503,7 @@ def test_receipt_requires_device_profile(adapter, tmp_path, monkeypatch):
         ("INFEREAM_H3_PACK", "relative"),
         ("INFEREAM_H3_PACK", "/missing/pack"),
         ("INFEREAM_H3_TIMEOUT_SECONDS", "nan"),
+        ("INFEREAM_H3_TIMEOUT_SECONDS", "bad"),
         ("INFEREAM_H3_TIMEOUT_SECONDS", "0"),
     ],
 )
@@ -637,3 +641,267 @@ def test_installed_planner_rejects_invalid_profiles(tmp_path, monkeypatch):
     ]:
         with pytest.raises(RuntimeError, match=match):
             render(node, **changes)
+
+
+class FileVideo:
+    def __init__(self, path):
+        self.path = path
+
+    def get_components(self):
+        pytest.fail("Video output must stay file-backed")
+
+
+class Clip:
+    def __init__(self, count):
+        self.count = count
+
+    def get_frame_rate(self):
+        return 24
+
+    def get_duration(self):
+        return self.count / 24
+
+    def as_trimmed(self, start_time, duration, strict_duration):
+        assert start_time == 0 and not strict_duration
+        assert duration == min(22, self.count) / 24
+        return Clip(round(duration * 24))
+
+    def get_components(self):
+        assert self.count <= 22
+        images = (
+            torch.arange(self.count).float()[:, None, None, None].expand(-1, 32, 64, 3)
+            / 255
+        )
+        return SimpleNamespace(images=images)
+
+
+@pytest.fixture
+def video_node(fake_cli, monkeypatch, tmp_path):
+    cli = Path(os.environ["INFEREAM_H3_CLI"])
+    cli.write_text(
+        f"#!{sys.executable}\n"
+        + Path(__file__).with_name("comfy_video_cli.py").read_text()
+    )
+    for name in ("model", "visual", "sound"):
+        (tmp_path / name).touch()
+    paths = ModuleType("folder_paths")
+    paths.get_temp_directory = lambda: str(tmp_path / "temp")
+    paths.get_output_directory = lambda: str(tmp_path / "output")
+    latest = ModuleType("comfy_api.latest")
+    latest.InputImpl = SimpleNamespace(
+        VideoFromFile=FileVideo, VideoFromComponents=type("Components", (), {})
+    )
+    monkeypatch.setitem(sys.modules, "folder_paths", paths)
+    monkeypatch.setitem(sys.modules, "comfy_api.latest", latest)
+    package = load_node(NODE, "video_host", monkeypatch)
+    node = package.InfereamH3VideoGenerate()
+    assert node.RETURN_TYPES == ("VIDEO", "AUDIO", "STRING")
+    inputs = node.INPUT_TYPES()
+    assert inputs["required"]["precision"][0] == ["pruned-int8", "pruned-bf16"]
+    assert (
+        inputs["optional"]["runtime_settings"]
+        == package.InfereamH3RuntimeSettings.RETURN_TYPES
+    )
+    return node
+
+
+def video_render(node, **changes):
+    return node.render(
+        **(
+            {
+                "prompt": "--clouds",
+                "seed": 101,
+                "checkpoint": "model",
+                "precision": "pruned-int8",
+                "compute_dtype": "bfloat16",
+                "vae_checkpoint": "visual",
+                "vae_device": "cpu",
+                "vae_precision": "fp32",
+                "vae_streaming": True,
+                "width": 64,
+                "height": 32,
+                "frames": 5,
+                "steps": 4,
+                "sigma_shift": 12.0,
+                "generate_audio": True,
+                "audio_vae_checkpoint": "sound",
+                "save_media": True,
+            }
+            | changes
+        )
+    )
+
+
+@pytest.mark.parametrize("precision", ["pruned-int8", "pruned-bf16"])
+def test_audio_video_and_settings(video_node, precision, tmp_path):
+    package = sys.modules["comfyui_infeream"]
+    (settings,) = package.InfereamH3RuntimeSettings().configure(
+        4096, 128, 8192, "2", "stream_kv"
+    )
+    video, audio, text = video_render(
+        video_node,
+        precision=precision,
+        runtime_settings=settings,
+        first_frame=torch.zeros(1, 10, 10, 3),
+        last_frame=torch.ones(1, 10, 10, 3),
+        loras="test:0.8",
+    )
+    report = json.loads(text)
+    assert report["colors"] == [0, 255]
+    (work, plan), (other, run) = calls()
+    assert work == other and not Path(work).exists()
+    assert plan[:-2] == run[:-1] and plan[-2:] == ["--plan-only", "--json"]
+    assert run[0] == "video" and run[-1] == "--json" and "--prompt=--clouds" in run
+    for key, value in {
+        "checkpoint": tmp_path / "model",
+        "precision": precision,
+        "dtype": "bfloat16",
+        "vae-device": "cpu",
+        "vae-dtype": "fp32",
+        "vae-checkpoint": tmp_path / "visual",
+        "audio-vae-checkpoint": tmp_path / "sound",
+        "frames": 5,
+        "steps": 4,
+        "seed": 101,
+        "sigma-shift": 12.0,
+        "text-encoder-pack": tmp_path,
+        "device-bytes": 4096 << 20,
+        "host-bytes": 8192 << 20,
+        "pinned-bytes": 128 << 20,
+        "host-weight-slots": 2,
+        "attention-mode": "stream_kv",
+        "lora": tmp_path / "test:0.8",
+    }.items():
+        assert values(run, "--" + key) == [str(value)]
+    assert "--vae-streaming" in run
+    assert isinstance(video, FileVideo) and video.path == report["media"]["mp4"]
+    assert Path(video.path).is_relative_to(tmp_path / "output")
+    assert all(Path(path).is_file() for path in report["media"].values())
+    assert audio["sample_rate"] == 32000
+    waveform = audio["waveform"]
+    assert waveform.is_contiguous() and waveform.dtype == torch.float32
+    assert waveform.shape == (1, 2, 6400) and waveform.device.type == "cpu"
+    assert waveform[0, :, 0].tolist() == [-1.0, 0.5]
+
+
+@pytest.mark.parametrize("count", [1, 5, 30])
+def test_video_ordered_references_and_silent_output(video_node, count, tmp_path):
+    video, audio, text = video_render(
+        video_node,
+        generate_audio=False,
+        save_media=False,
+        reference_images=torch.stack([torch.ones(5, 8, 3), torch.zeros(5, 8, 3)]),
+        reference_video=Clip(count),
+        additional_video=Clip(3),
+    )
+    report = json.loads(text)
+    assert report["clips"] == [list(range(min(22, count))), [0, 1, 2]]
+    assert report["colors"] == [255, 0]
+    assert audio is None and report["media"]["wav"] is None
+    assert (
+        Path(video.path).is_relative_to(tmp_path / "temp")
+        and Path(video.path).is_file()
+    )
+    for work, args in calls():
+        assert not Path(work).exists()
+        assert "--audio-vae-checkpoint" not in args and "--output-wav" not in args
+
+
+@pytest.mark.parametrize(
+    "fault,match",
+    [
+        ("hash", "SHA-256"),
+        ("wav", "SHA-256"),
+        ("pcm", "stereo"),
+        ("shape", "Invalid video frame"),
+        ("rate", "MP4 geometry"),
+        ("missing", "frame count"),
+        ("crash", "status 5"),
+        ("plan", "differs"),
+        ("run", "differs"),
+    ],
+)
+def test_video_failure_has_no_publication(
+    video_node, tmp_path, monkeypatch, fault, match
+):
+    monkeypatch.setenv("VIDEO_FAULT", fault)
+    with pytest.raises(RuntimeError, match=match):
+        video_render(video_node)
+    assert all(not Path(work).exists() for work, _ in calls())
+    assert not list((tmp_path / "output" / "infeream").iterdir())
+    if fault == "plan":
+        assert len(calls()) == 1
+
+
+@pytest.mark.parametrize(
+    "changes,match",
+    [
+        ({"checkpoint": "missing"}, "Missing video"),
+        ({"vae_checkpoint": ""}, "Missing video VAE"),
+        ({"audio_vae_checkpoint": "missing"}, "Missing audio VAE"),
+        ({"frames": 10**8}, "ten minutes"),
+        ({"last_frame": torch.ones(2, 3, 3, 3)}, "one RGB"),
+    ],
+)
+def test_video_missing_assets_and_invalid_inputs(video_node, changes, match):
+    with pytest.raises(ValueError, match=match):
+        video_render(video_node, **changes)
+    assert not Path(os.environ["CALL_LOG"]).exists()
+
+
+def test_text_video_after_incompatible_conditioning(video_node):
+    frame = torch.zeros(1, 32, 32, 3)
+    with pytest.raises(RuntimeError, match="incompatible references"):
+        video_render(video_node, first_frame=frame, reference_images=frame)
+    first, _, _ = video_render(video_node, generate_audio=False)
+    second, _, _ = video_render(video_node, generate_audio=False)
+    assert first.path != second.path
+    assert Path(first.path).exists() and Path(second.path).exists()
+    assert all(not Path(work).exists() for work, _ in calls())
+
+
+def test_plan_refusal_stops_before_render(adapter, monkeypatch):
+    monkeypatch.setenv("REJECT", "1")
+    with pytest.raises(ValueError, match="ineligible"):
+        render(adapter)
+    assert [args[0] for _, args in calls()] == ["plan"]
+
+
+def test_settings_defaults_and_gguf_scope(adapter):
+    settings = sys.modules["comfyui_infeream"].InfereamH3RuntimeSettings()
+    (default,) = settings.configure(0, 0, 0, "auto", "auto")
+    assert default.arguments(video=False) == default.arguments(video=True) == []
+    (overrides,) = settings.configure(4096, 16, 8192, "1", "stream_kv")
+    render(adapter, runtime_settings=overrides)
+    for _, args in calls():
+        assert values(args, "--allocator-cap-mib") == ["4096"]
+        assert not {
+            "--host-budget-mib",
+            "--pinned-budget-mib",
+            "--dit-slots",
+            "--attention-mode",
+        }.intersection(args)
+    for params in [
+        (-1, 0, 0, "auto", "auto"),
+        (0, 0, 0, "3", "auto"),
+        (0, 0, 0, "1", "unknown"),
+    ]:
+        with pytest.raises(ValueError):
+            settings.configure(*params)
+
+
+def test_installed_video_planner_rejects_before_execution(
+    video_node, monkeypatch, tmp_path
+):
+    cli = shutil.which(os.getenv("H3_TEST_INSTALLED_CLI", "infeream"))
+    assert cli
+    monkeypatch.setenv("INFEREAM_H3_CLI", str(Path(cli).absolute()))
+    for changes, match in [
+        ({"precision": "unsupported"}, "invalid choice"),
+        ({"frames": 4}, "video frames"),
+        ({"height": 33}, "multiples of 32"),
+        ({"checkpoint": "model"}, "Safetensors header"),
+    ]:
+        with pytest.raises(RuntimeError, match=match):
+            video_render(video_node, **changes)
+    assert not list((tmp_path / "output" / "infeream").iterdir())

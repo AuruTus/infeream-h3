@@ -12,7 +12,7 @@ from PIL import Image
 from comfyui_infeream.config import RuntimeConfig
 from comfyui_infeream.process import invoke
 from comfyui_infeream.references import write_images
-from comfyui_infeream.settings import RuntimeSettings, optional_controls, lora_arguments
+from comfyui_infeream.settings import RuntimeSettings, lora_arguments, optional_controls
 
 
 def _catalog() -> dict:
@@ -176,6 +176,14 @@ def _render(
         w, h = request.get("width"), request.get("height")
         if any(type(dim) is not int or dim <= 0 for dim in (w, h)):
             raise RuntimeError("The H3 plan returned invalid output dimensions.")
+        capability = selected.get("capability", {})
+        if (
+            capability.get("supported") is False
+            or capability.get("admission") == "rejected"
+        ):
+            raise ValueError(
+                "H3 rejected the image request: " + ", ".join(capability["reasons"])
+            )
         if gguf and config.qualification_receipt is not None:
             selected["capability"] = _check_receipt(config, selected, work)
         report = invoke(

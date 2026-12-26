@@ -27,7 +27,10 @@ class RuntimeConfig:
                 "Set INFEREAM_H3_PACK to the absolute path of the model pack directory."
             )
         timeout_text = os.environ.get("INFEREAM_H3_TIMEOUT_SECONDS")
-        timeout = float(timeout_text) if timeout_text is not None else None
+        try:
+            timeout = float(timeout_text) if timeout_text is not None else None
+        except ValueError as exc:
+            raise ValueError("INFEREAM_H3_TIMEOUT_SECONDS must be a number.") from exc
         if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
             raise ValueError(
                 "INFEREAM_H3_TIMEOUT_SECONDS must be a positive finite number."

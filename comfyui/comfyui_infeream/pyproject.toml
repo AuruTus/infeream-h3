@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-infeream"
 version = "0.1.0"
-description = "Generate and edit images using an installed Infeream H3 CLI"
+description = "Generate and edit images and create video with optional audio using the installed Infeream H3 CLI"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

@@ -48,7 +48,7 @@ infeream video --checkpoint "$VIDEO_DIT" --vae-checkpoint "$VIDEO_VAE" \
   --output-dir frames --output-mp4 boat.mp4 --plan-only --json
 ```
 
-See [video modes and audio](docs/support-matrix.md#video-and-audio) for keyframes, reference clips and WAV export. The ComfyUI nodes currently expose GGUF image generation and single-reference edits.
+See [video modes and audio](docs/support-matrix.md#video-and-audio) for keyframes, reference clips and WAV export. The ComfyUI nodes support GGUF and pruned images, ordered pruned edits, video with optional audio and shared runtime settings. Install the matching wheel and node directory together.
 
 ### Python API
 

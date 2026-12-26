@@ -15,7 +15,7 @@ jobs:
           test -d comfyui/comfyui_infeream
           test ! -L comfyui/comfyui_infeream
           test ! -L comfyui/typing/comfyui_infeream
-          git ls-files --error-unmatch comfyui/comfyui_infeream/{__init__,config,nodes,process}.py
+          git ls-files --error-unmatch comfyui/comfyui_infeream/{__init__,config,media,nodes,process,references,settings,video}.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
