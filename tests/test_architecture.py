@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_architecture import violations
+from scripts.check_architecture import NODE_ROOT, first_party_python_files, violations
 
 
 def test_product_boundaries_and_relative_imports(tmp_path):
@@ -103,6 +103,14 @@ def test_source_scope_includes_tracked_and_nonignored_working_tree_files(tmp_pat
     }
 
 
+def test_comfyui_package_is_checked() -> None:
+    root = Path(__file__).resolve().parents[1]
+    node = root / "comfyui/comfyui_infeream"
+    assert root / NODE_ROOT == node
+    assert node.is_dir() and not node.is_symlink()
+    assert node / "__init__.py" in first_party_python_files(root)
+
+
 def test_reviewed_ruff_config_bans_all_relative_imports():
     root = Path(__file__).resolve().parents[1]
     with (root / "pyproject.toml").open("rb") as stream:
@@ -144,7 +152,7 @@ def test_reviewed_ruff_config_bans_all_relative_imports():
 def test_comfyui_node_rejects_in_process_runtime_imports(
     tmp_path: Path, code: str, diagnostic: str
 ) -> None:
-    path = tmp_path / "comfyui/ComfyUI-Infeream/nested/adapter.py"
+    path = tmp_path / "comfyui/comfyui_infeream/nested/adapter.py"
     path.parent.mkdir(parents=True)
     path.write_text(code)
     assert any(
@@ -155,7 +163,7 @@ def test_comfyui_node_rejects_in_process_runtime_imports(
 
 
 def test_comfyui_node_can_use_host_images_and_invoke_cli(tmp_path: Path) -> None:
-    path = tmp_path / "comfyui/ComfyUI-Infeream/nodes.py"
+    path = tmp_path / "comfyui/comfyui_infeream/nodes.py"
     path.parent.mkdir(parents=True)
     path.write_text(
         "from comfyui_infeream.config import RuntimeConfig\n"

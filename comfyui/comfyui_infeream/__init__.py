@@ -1,4 +1,3 @@
-# ruff: noqa: N999 -- ComfyUI loads this custom-node directory as a package.
 import sys
 from pathlib import Path
 

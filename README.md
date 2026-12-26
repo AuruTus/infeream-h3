@@ -28,4 +28,4 @@ List implemented options with `infeream capabilities --json`. Use `plan` with th
 
 Python clients can use `from infeream.api import plan, execute`. The same module exports `Q4ImageSession` and `run_request`.
 
-[ComfyUI installation and node controls](comfyui/ComfyUI-Infeream/README.md) · [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Notices](NOTICE)
+[ComfyUI installation and node controls](comfyui/comfyui_infeream/README.md) · [Contributing and tests](CONTRIBUTING.md) · [Agent guide](AGENTS.md) · [Notices](NOTICE)
