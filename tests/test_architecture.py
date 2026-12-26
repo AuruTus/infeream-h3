@@ -129,6 +129,7 @@ def test_reviewed_ruff_config_bans_all_relative_imports():
         ),
         ("def lazy():\n    import infeream.runtime", "forbidden infeream.runtime"),
         ("import gguf", "forbidden gguf"),
+        ("import comfy_kitchen", "forbidden comfy_kitchen"),
         ("from torch.cuda import memory", "forbidden torch.cuda.memory"),
         ("from .nodes import InfereamH3", "relative import"),
         (

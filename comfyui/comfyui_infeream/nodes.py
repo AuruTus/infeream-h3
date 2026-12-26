@@ -11,17 +11,8 @@ from PIL import Image
 
 from comfyui_infeream.config import RuntimeConfig
 from comfyui_infeream.process import invoke
-
-
-def _write_reference(image: torch.Tensor, path: Path) -> None:
-    if image.ndim != 4 or image.shape[0] != 1 or image.shape[-1] != 3:
-        raise ValueError("Expected one RGB reference of shape [1, height, width, 3].")
-    if min(image.shape[1:3]) < 1 or not image.is_floating_point():
-        raise ValueError("Expected a non-empty floating-point ComfyUI IMAGE.")
-    rgb = image[0].detach().to(device="cpu", dtype=torch.float32)
-    if not torch.isfinite(rgb).all() or rgb.min() < 0 or rgb.max() > 1:
-        raise ValueError("Reference pixels must be finite values between 0 and 1.")
-    Image.fromarray(rgb.mul(255).round().to(torch.uint8).numpy()).save(path)
+from comfyui_infeream.references import write_images
+from comfyui_infeream.settings import RuntimeSettings, optional_controls, lora_arguments
 
 
 def _catalog() -> dict:
@@ -37,16 +28,15 @@ def _read_catalog(config: RuntimeConfig, _installed_at: int) -> dict:
     tasks = report.get("tasks")
     if not isinstance(tasks, dict):
         raise TypeError("The installed H3 CLI omitted its task capability catalog.")
-    # Existing widgets and v1 receipts represent GGUF single-reference
-    # requests only. Keep their choices scoped when a newer CLI is installed.
+    # Only the legacy FC1 and decoder widgets describe GGUF profiles.
     for options in tasks.values():
-        options["denoisers"] = [d for d in options["denoisers"] if d in ("q4", "q8")]
         if profiles := options.get("profiles"):
             for key in ("precisions", "decoders"):
                 options[key] = list(
                     dict.fromkeys(
                         value
                         for name in options["denoisers"]
+                        if name in ("q4", "q8")
                         for value in profiles[name][key]
                     )
                 )
@@ -142,8 +132,14 @@ def _render(
     reference_image: torch.Tensor | None = None,
     fc1_precision: str = "fp32_highest",
     decoder: str = "native",
+    additional_references: torch.Tensor | None = None,
+    loras: str = "",
+    runtime_settings: RuntimeSettings | None = None,
 ) -> tuple[torch.Tensor, str]:
     config = RuntimeConfig.from_environment()
+    if additional_references is not None and reference_image is None:
+        raise ValueError("Connect reference_image before additional_references.")
+    gguf = denoiser in ("q4", "q8")
     if resolution_mode == "explicit":
         geometry = ["--width", str(width), "--height", str(height)]
     elif resolution_mode == "megapixels":
@@ -166,16 +162,13 @@ def _render(
             "--denoiser",
             denoiser,
         ]
-        if (
-            reference_image is not None
-            or decoder != "native"
-            or fc1_precision != "fp32_highest"
-        ):
+        if gguf and reference_image is not None:
             args += ["--decoder", decoder, "--fc1-precision", fc1_precision]
-        if reference_image is not None:
-            path = work / "reference.png"
-            _write_reference(reference_image, path)
+        for path in write_images(work, reference_image, additional_references):
             args += ["--reference-image", str(path)]
+        args += lora_arguments(config.pack, loras)
+        if runtime_settings is not None:
+            args += runtime_settings.arguments(video=False, gguf=gguf)
         selected = invoke(config, ["plan", *args, *geometry], work)
         request = selected.get("request")
         if not isinstance(request, dict):
@@ -183,7 +176,7 @@ def _render(
         w, h = request.get("width"), request.get("height")
         if any(type(dim) is not int or dim <= 0 for dim in (w, h)):
             raise RuntimeError("The H3 plan returned invalid output dimensions.")
-        if config.qualification_receipt is not None:
+        if gguf and config.qualification_receipt is not None:
             selected["capability"] = _check_receipt(config, selected, work)
         report = invoke(
             config, ["run", *args, "--width", str(w), "--height", str(h)], work
@@ -208,7 +201,8 @@ class InfereamH3Generate(_H3Outputs):
             "required": {
                 **_geometry_inputs(),
                 "denoiser": (_catalog()["text_to_image"]["denoisers"],),
-            }
+            },
+            "optional": optional_controls(),
         }
 
     def render(
@@ -221,6 +215,8 @@ class InfereamH3Generate(_H3Outputs):
         megapixels: float,
         aspect_ratio: float,
         denoiser: str,
+        loras: str = "",
+        runtime_settings: RuntimeSettings | None = None,
     ) -> tuple[torch.Tensor, str]:
         return _render(
             prompt,
@@ -231,6 +227,8 @@ class InfereamH3Generate(_H3Outputs):
             megapixels,
             aspect_ratio,
             denoiser,
+            loras=loras,
+            runtime_settings=runtime_settings,
         )
 
 
@@ -241,7 +239,7 @@ class InfereamH3Edit(_H3Outputs):
         del inputs["aspect_ratio"]
         options = _catalog()["reference_edit"]
         details = {
-            "tooltip": "The CLI checks support and static memory admission for this combination. A reviewed receipt and device profile verify numerical qualification for the exact fixture in runtime_report."
+            "tooltip": "GGUF only. The CLI checks support and static memory admission for this combination. A reviewed receipt and device profile verify numerical qualification for the exact fixture in runtime_report."
         }
         return {
             "required": {
@@ -257,10 +255,11 @@ class InfereamH3Edit(_H3Outputs):
                 "decoder": (
                     options["decoders"],
                     {
-                        "tooltip": "Native and legacy-v1 use standard assembly. Quintic-v1 uses the historical 512 × 512 assembly. Quintic-v2 also supports rectangular targets and uses v1 at 512 × 512."
+                        "tooltip": "GGUF only. Native and legacy-v1 use standard assembly. Quintic-v1 uses the historical 512 × 512 assembly. Quintic-v2 also supports rectangular targets and uses v1 at 512 × 512."
                     },
                 ),
-            }
+            },
+            "optional": {"additional_references": ("IMAGE",), **optional_controls()},
         }
 
     def render(
@@ -275,6 +274,9 @@ class InfereamH3Edit(_H3Outputs):
         denoiser: str,
         fc1_precision: str,
         decoder: str,
+        additional_references: torch.Tensor | None = None,
+        loras: str = "",
+        runtime_settings: RuntimeSettings | None = None,
     ) -> tuple[torch.Tensor, str]:
         return _render(
             prompt,
@@ -288,6 +290,9 @@ class InfereamH3Edit(_H3Outputs):
             reference_image,
             fc1_precision,
             decoder,
+            additional_references,
+            loras,
+            runtime_settings,
         )
 
 
@@ -305,8 +310,16 @@ class InfereamH3(_H3Outputs):
             },
             "optional": {
                 "reference_image": ("IMAGE",),
-                "fc1_precision": (edit["precisions"], {"advanced": True}),
-                "decoder": (edit["decoders"], {"advanced": True}),
+                "fc1_precision": (
+                    edit["precisions"],
+                    {"advanced": True, "tooltip": "GGUF edits only."},
+                ),
+                "decoder": (
+                    edit["decoders"],
+                    {"advanced": True, "tooltip": "GGUF edits only."},
+                ),
+                "additional_references": ("IMAGE",),
+                **optional_controls(),
             },
         }
 

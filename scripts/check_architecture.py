@@ -191,7 +191,11 @@ UNREACHABLE = {
     },
 }
 HEAVY = {"torch", "triton", "safetensors", "gguf", "transformers", "diffusers"}
-NODE_FORBIDDEN = TOOLS | (HEAVY - {"torch"}) | {"infeream"}
+NODE_FORBIDDEN = (
+    TOOLS
+    | (HEAVY - {"torch"})
+    | {"infeream", "comfy_kitchen", "tokenizers", "huggingface_hub"}
+)
 LOADERS = {
     "importlib.import_module",
     "__import__",

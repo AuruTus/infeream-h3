@@ -12,15 +12,17 @@ ln -sT /path/to/infeream-h3/comfyui/comfyui_infeream /path/to/ComfyUI/custom_nod
 
 **Upgrading an existing link.** Stop ComfyUI and use `readlink` to verify which link in `custom_nodes` points to the previous H3 checkout. Repoint that link to `/path/to/infeream-h3/comfyui/comfyui_infeream`. You can keep its existing name. Keep only one installation, restart ComfyUI and verify that Generate, Edit and the original Generate / Edit each appear once. If you roll back H3, restore the link target for that revision.
 
-Optionally set `INFEREAM_H3_TIMEOUT_SECONDS` to a positive wall-clock limit per CLI invocation. By default the node waits for completion. A timeout terminates the CLI and its worker.
+Optionally set `INFEREAM_H3_TIMEOUT_SECONDS` to a positive wall-clock limit per CLI invocation. By default the node waits for completion. A timeout or ComfyUI cancellation terminates the CLI and its worker group.
 
-Under **image/infeream**, add **Infeream H3 Generate** for text-to-image or **Infeream H3 Edit** for single-reference editing. Both return IMAGE and a JSON runtime report. Connect the IMAGE output to Preview Image, Save Image or ImageCompare. Use the original Load Image output for the other side of a comparison.
+Under **image/infeream**, add **Infeream H3 Generate** for text-to-image or **Infeream H3 Edit** for editing. Both return IMAGE and a JSON runtime report. Connect the IMAGE output to Preview Image, Save Image or ImageCompare. Use the original Load Image output for the other side of a comparison.
 
-Generate accepts a prompt, seed, denoiser and resolution. Select **explicit** to enter width and height in multiples of 32. Select **megapixels** to enter an area in millions of pixels and a width/height ratio. Edit also requires one RGB reference image and exposes FC1 precision and decoder assembly. In megapixel mode it derives the ratio from the reference.
+Generate accepts a prompt, seed, denoiser and resolution. Select **explicit** to enter width and height in multiples of 32. Select **megapixels** to enter an area in millions of pixels and a width/height ratio. Edit takes an RGB IMAGE or batch. Connect a second image or batch to `additional_references` for a different source size. The CLI receives each batch in order, starting with `reference_image`. The first picture sets the megapixel aspect ratio. GGUF accepts one reference. Pruned INT8 and BF16 accept ordered references. FC1 precision and decoder widgets only affect GGUF edits.
 
-Dropdowns use the Q4 and Q8 profiles in the installed CLI’s capability catalog. Use the CLI or Python API for pruned images and video. A choice indicates implementation support. The node calls the CPU planner for the exact combination before rendering. Inspect the report’s `capability` field for qualification and static admission. To check a combination independently, run `infeream plan --json` with the same request. The CUDA worker enforces the selected allocator cap during execution.
+For pruned images, enter one LoRA per line under `loras`, for example `loras/style.safetensors:0.7`. Paths are absolute or relative to the pack. Omitting the strength selects 1. The CLI checks adapter compatibility.
 
-To check a reviewed receipt automatically, set both environment variables when starting ComfyUI. Use the exact GPU, PyTorch, CUDA and driver profile of the intended device. The node verifies the resolved request and model content in the CLI before it runs. A matching numerical receipt sets `capability.qualified` to true for its fixture. Q8 editing quality is pending review. On the 1920 × 1440 teapot fixture, Q8 changed the color of another tabletop object as well as the teapot. A mismatch leaves an implemented request available and lists the reasons in `capability.missing_qualification`. Normal node renders have diagnostics disabled.
+Dropdowns use the installed CLI’s capability catalog. A choice indicates implementation support. The node calls the CPU planner for the exact combination before rendering. Inspect the report’s `capability` field for qualification and static admission. To check a combination independently, run `infeream plan --json` with the same request. The CUDA worker enforces the selected allocator cap during execution.
+
+To check a reviewed GGUF receipt automatically, set both environment variables when starting ComfyUI. Use the exact GPU, PyTorch, CUDA and driver profile of the intended device. The node verifies the resolved request and model content in the CLI before it runs. A matching numerical receipt sets `capability.qualified` to true for its fixture. Q8 editing quality is pending review. On the 1920 × 1440 teapot fixture, Q8 changed the color of another tabletop object as well as the teapot. A mismatch leaves an implemented request available and lists the reasons in `capability.missing_qualification`. Normal node renders have diagnostics disabled.
 
 ```bash
 export INFEREAM_H3_QUALIFICATION_RECEIPT=/absolute/path/to/reviewed-receipt.json
@@ -33,6 +35,10 @@ infeream capabilities --task text_to_image --pack "$INFEREAM_H3_PACK" \
 ```
 
 **Migrating a saved workflow.** The original **Infeream H3 Generate / Edit** mapping retains its inputs and widget order. For text generation, copy the prompt, seed, resolution, ratio and denoiser to Generate. For editing, reconnect the reference image and copy the prompt, seed, resolution, denoiser, FC1 precision and decoder to Edit. The old aspect-ratio widget applied only to text generation. Reconnect the image and runtime report outputs in the same order.
+
+## Optional Runtime Settings
+
+Connect **Infeream H3 Runtime Settings** to `runtime_settings` to override default memory budgets in MiB. Zero and `auto` keep the installed defaults. GGUF uses only the device ceiling. Pruned images use dense streaming slots, pinned and host budgets and attention mode. Selecting one slot reduces staging needs. Sparse attention can change results. The planner decides whether a combination is supported.
 
 ## Distribution
 

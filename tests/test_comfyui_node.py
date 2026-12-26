@@ -16,7 +16,14 @@ import torch
 NODE = Path(__file__).resolve().parents[1] / "comfyui" / "comfyui_infeream"
 if not NODE.is_dir() or NODE.is_symlink():
     raise pytest.UsageError(f"Expected the ComfyUI package directory at {NODE}")
-for source in ("__init__.py", "config.py", "nodes.py", "process.py"):
+for source in (
+    "__init__.py",
+    "config.py",
+    "nodes.py",
+    "process.py",
+    "settings.py",
+    "references.py",
+):
     if not (NODE / source).is_file():
         raise pytest.UsageError(f"Missing ComfyUI source file {NODE / source}")
 
@@ -58,8 +65,9 @@ def test_host_and_python_imports_share_node_classes(
         "InfereamH3GenerateEdit": host.InfereamH3,
         "InfereamH3Generate": host.InfereamH3Generate,
         "InfereamH3Edit": host.InfereamH3Edit,
+        "InfereamH3RuntimeSettings": host.InfereamH3RuntimeSettings,
     }
-    for node in host.NODE_CLASS_MAPPINGS.values():
+    for node in (host.InfereamH3, host.InfereamH3Edit, host.InfereamH3Generate):
         assert node.RETURN_TYPES == ("IMAGE", "STRING")
 
 
@@ -113,6 +121,8 @@ from pathlib import Path
 args = sys.argv[1:]
 with open(os.environ["CALL_LOG"], "a") as log:
     print(json.dumps([os.getcwd(), args]), file=log)
+if os.getenv("CRASH") == args[0]:
+    os.kill(os.getpid(), 9)
 if os.getenv("TIMEOUT"):
     import fcntl, subprocess
     with open(os.environ["CALL_LOG"] + ".lock", "w") as lock:
@@ -160,6 +170,13 @@ else:
         with Image.open(arg("--reference-image")) as ref:
             assert ref.mode == "RGB" and ref.size == (7, 5)
             rgb = ref.getpixel((1, 1))
+    if os.getenv("CHECK_REFERENCES"):
+        colors = []
+        for i, name in enumerate(args):
+            if name == "--reference-image":
+                with Image.open(args[i+1]) as image:
+                    colors.append(image.getpixel((0,0))[0])
+        assert colors == json.loads(os.environ["CHECK_REFERENCES"]), colors
     size = (32, 32) if os.getenv("BAD_SIZE") else (64, 32)
     image = Image.new("RGB", size, rgb).convert(os.getenv("PNG_MODE", "RGB"))
     image.save(arg("--output"), format=os.getenv("IMAGE_FORMAT", "PNG"))
@@ -255,8 +272,8 @@ def test_failures_cleanup(adapter, monkeypatch, variable, value, message):
 
 
 def test_validation_before_cli(adapter):
-    with pytest.raises(ValueError, match="one RGB"):
-        render(adapter, reference_image=torch.zeros(2, 8, 8, 3))
+    with pytest.raises(ValueError, match="non-empty IMAGE"):
+        render(adapter, reference_image=torch.zeros(0, 8, 8, 3))
     assert not Path(os.environ["CALL_LOG"]).exists()
 
 
@@ -336,7 +353,14 @@ def test_split_schemas_match_runtime_catalog_and_preserve_legacy_order(
     assert edit["fc1_precision"][0] == ["fp32_highest"]
     legacy = package.InfereamH3.INPUT_TYPES()
     assert list(legacy["required"]) == list(generate)
-    assert list(legacy["optional"]) == ["reference_image", "fc1_precision", "decoder"]
+    assert list(legacy["optional"]) == [
+        "reference_image",
+        "fc1_precision",
+        "decoder",
+        "additional_references",
+        "loras",
+        "runtime_settings",
+    ]
     assert [args for _, args in calls()] == [["capabilities", "--json"]]
 
 
@@ -381,10 +405,12 @@ def test_split_nodes_with_installed_cli(
     assert package.InfereamH3Generate.INPUT_TYPES()["required"]["denoiser"][0] == [
         "q4",
         "q8",
+        "pruned-int8",
+        "pruned-bf16",
     ]
     edit = package.InfereamH3Edit()
     inputs = edit.INPUT_TYPES()["required"]
-    assert inputs["denoiser"][0] == ["q4", "q8"]
+    assert inputs["denoiser"][0] == ["q4", "q8", "pruned-int8", "pruned-bf16"]
     assert inputs["fc1_precision"][0] == ["fp32_highest", "tf32_first_five"]
     # An invalid geometry exercises the installed CLI's CPU planner, using
     # the same ComfyUI entry point and temporary reference as a real render.
@@ -464,3 +490,150 @@ def test_receipt_requires_device_profile(adapter, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Set both"):
         render(adapter)
     assert not Path(os.environ["CALL_LOG"]).exists()
+
+
+@pytest.mark.parametrize(
+    "env,value",
+    [
+        ("INFEREAM_H3_CLI", ""),
+        ("INFEREAM_H3_CLI", "/missing/infeream"),
+        ("INFEREAM_H3_PACK", "relative"),
+        ("INFEREAM_H3_PACK", "/missing/pack"),
+        ("INFEREAM_H3_TIMEOUT_SECONDS", "nan"),
+        ("INFEREAM_H3_TIMEOUT_SECONDS", "0"),
+    ],
+)
+def test_bad_environment(adapter, monkeypatch, env, value):
+    monkeypatch.setenv(env, value)
+    with pytest.raises(ValueError, match=env):
+        render(adapter)
+    assert not Path(os.environ["CALL_LOG"]).exists()
+
+
+def test_non_executable_cli(adapter):
+    Path(os.environ["INFEREAM_H3_CLI"]).chmod(0o644)
+    with pytest.raises(ValueError, match="INFEREAM_H3_CLI"):
+        render(adapter)
+
+
+def test_crash_recovery_and_repeated_use(adapter, monkeypatch):
+    monkeypatch.setenv("CRASH", "run")
+    with pytest.raises(RuntimeError, match="status -9"):
+        render(adapter)
+    monkeypatch.delenv("CRASH")
+    first, _ = render(adapter)
+    second, _ = render(adapter)
+    second.zero_()
+    assert first[0, 0, 0, 0] == 1
+    work = {directory for directory, _ in calls()}
+    assert len(work) == 3 and all(not Path(path).exists() for path in work)
+
+
+def test_comfy_interrupt_stops_worker_group(adapter, monkeypatch):
+    lock = Path(os.environ["CALL_LOG"] + ".lock")
+
+    class Cancelled(Exception):
+        pass
+
+    def interrupt():
+        if lock.exists():
+            raise Cancelled()
+
+    host = ModuleType("comfy.model_management")
+    host.throw_exception_if_processing_interrupted = interrupt
+    monkeypatch.setitem(sys.modules, host.__name__, host)
+    monkeypatch.setenv("TIMEOUT", "1")
+    monkeypatch.setenv("INFEREAM_H3_TIMEOUT_SECONDS", "5")
+    with pytest.raises(Cancelled):
+        render(adapter)
+    with lock.open() as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert not Path(calls()[0][0]).exists()
+
+
+def values(args, flag):
+    return [args[i + 1] for i, arg in enumerate(args) if arg == flag]
+
+
+@pytest.mark.parametrize("denoiser", ["pruned-int8", "pruned-bf16"])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_pruned_cli_order_and_settings(adapter, tmp_path, monkeypatch, denoiser, count):
+    package = sys.modules["comfyui_infeream"]
+    settings_node = package.InfereamH3RuntimeSettings()
+    for node in (
+        package.InfereamH3,
+        package.InfereamH3Edit,
+        package.InfereamH3Generate,
+    ):
+        assert (
+            node.INPUT_TYPES()["optional"]["runtime_settings"]
+            == settings_node.RETURN_TYPES
+        )
+    (settings,) = settings_node.configure(4096, 32, 8192, "1", "stream_kv")
+    monkeypatch.setenv("CHECK_REFERENCES", json.dumps([0, 128, 255][:count]))
+    monkeypatch.setenv(
+        "INFEREAM_H3_QUALIFICATION_RECEIPT", os.environ["INFEREAM_H3_CLI"]
+    )
+    monkeypatch.setenv("INFEREAM_H3_DEVICE_PROFILE", "GGUF")
+    render(
+        adapter,
+        denoiser=denoiser,
+        reference_image=torch.zeros(1, 5, 7, 3) if count else None,
+        additional_references=torch.stack(
+            [torch.full((6, 5, 3), 0.5), torch.ones(6, 5, 3)]
+        )
+        if count == 3
+        else None,
+        fc1_precision="tf32_first_five",
+        decoder="quintic-v2",
+        resolution_mode="megapixels",
+        loras="one adapter.safetensors:0.25\n\n/other.safetensors",
+        runtime_settings=settings,
+    )
+    (_, catalog), (work, plan), (_, run) = calls()
+    assert catalog == ["capabilities", "--json"]
+    assert ("--aspect-ratio" in plan) == (count == 0)
+    for args in (plan, run):
+        assert values(args, "--denoiser") == [denoiser]
+        assert values(args, "--reference-image") == [
+            str(Path(work) / f"reference_{i:06d}.png") for i in range(count)
+        ]
+        assert values(args, "--lora") == [
+            str(tmp_path / "one adapter.safetensors:0.25"),
+            "/other.safetensors",
+        ]
+        assert values(args, "--allocator-cap-mib") == ["4096"]
+        assert values(args, "--host-budget-mib") == ["8192"]
+        assert values(args, "--pinned-budget-mib") == ["32"]
+        assert values(args, "--dit-slots") == ["1"]
+        assert values(args, "--attention-mode") == ["stream_kv"]
+        assert "--fc1-precision" not in args and "--decoder" not in args
+    assert not Path(work).exists()
+
+
+def test_installed_planner_rejects_invalid_profiles(tmp_path, monkeypatch):
+    cli = shutil.which(os.getenv("H3_TEST_INSTALLED_CLI", "infeream"))
+    assert cli
+    monkeypatch.setenv("INFEREAM_H3_CLI", str(Path(cli).absolute()))
+    monkeypatch.setenv("INFEREAM_H3_PACK", str(tmp_path))
+    node = load_node(NODE, "planner", monkeypatch).InfereamH3()
+    for changes, match in [
+        ({"denoiser": "unsupported"}, "invalid choice"),
+        (
+            {"reference_image": torch.zeros(1, 32, 64, 3), "fc1_precision": "bad"},
+            "invalid choice",
+        ),
+        ({"reference_image": torch.zeros(2, 32, 64, 3)}, "one reference"),
+        (
+            {
+                "reference_image": torch.zeros(1, 64, 64, 3),
+                "denoiser": "pruned-int8",
+                "width": 1024,
+                "height": 512,
+            },
+            "aspect ratio",
+        ),
+        ({"denoiser": "pruned-bf16", "loras": "missing.safetensors"}, "safetensors"),
+    ]:
+        with pytest.raises(RuntimeError, match=match):
+            render(node, **changes)
