@@ -40,5 +40,5 @@ ban-relative-imports = "all"
 "share/infeream-h3" = ["UPSTREAM.lock"]
 
 [tool.ty.environment]
-# ComfyUI registers the custom-node directory under this canonical package name.
-extra-paths = ["comfyui/typing"]
+# Resolve the custom node by its canonical Python package name.
+extra-paths = ["comfyui"]

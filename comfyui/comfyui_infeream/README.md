@@ -7,8 +7,10 @@ From a shell, set the runtime paths and link the node into ComfyUI. Start or res
 ```bash
 export INFEREAM_H3_CLI=/absolute/path/to/h3-env/bin/infeream
 export INFEREAM_H3_PACK=/absolute/path/to/model-pack
-ln -s /path/to/infeream-h3/comfyui/ComfyUI-Infeream /path/to/ComfyUI/custom_nodes/ComfyUI-Infeream
+ln -sT /path/to/infeream-h3/comfyui/comfyui_infeream /path/to/ComfyUI/custom_nodes/comfyui_infeream
 ```
+
+**Upgrading an existing link.** Stop ComfyUI and use `readlink` to verify which link in `custom_nodes` points to the previous H3 checkout. Repoint that link to `/path/to/infeream-h3/comfyui/comfyui_infeream`. You can keep its existing name. Keep only one installation, restart ComfyUI and verify that Generate, Edit and the original Generate / Edit each appear once. If you roll back H3, restore the link target for that revision.
 
 Optionally set `INFEREAM_H3_TIMEOUT_SECONDS` to a positive wall-clock limit per CLI invocation. By default the node waits for completion. A timeout terminates the CLI and its worker.
 
@@ -37,9 +39,9 @@ infeream capabilities --task text_to_image --pack "$INFEREAM_H3_PACK" \
 The H3 repository maintains this directory. An ordinary clone of the repository places the node below its root. For future standalone registry distribution, generate a root-level export from a reviewed H3 commit.
 
 ```bash
-git subtree split --prefix=comfyui/ComfyUI-Infeream <full-h3-commit>
+git subtree split --prefix=comfyui/comfyui_infeream <full-h3-commit>
 ```
 
-The resulting commit can be used to publish a reproducible export. Apply source changes in this directory. The H3 Python wheel is distributed separately.
+Use the directory prefix from the selected commit when exporting older revisions. The resulting commit can be used to publish a reproducible export. Apply source changes in this directory. The H3 Python wheel is distributed separately.
 
-For node development, run the lint, format, type and CPU checks in the [H3 contributor instructions](../../AGENTS.md#validation) from the H3 checkout.
+For node development, run the lint, format, type and CPU checks in the [H3 contributor instructions](https://github.com/AuruTus/infeream-h3/blob/main/AGENTS.md#validation) from the H3 checkout.
