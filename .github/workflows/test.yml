@@ -9,6 +9,13 @@ jobs:
       CUDA_VISIBLE_DEVICES: ""
     steps:
       - uses: actions/checkout@v4
+      - name: Require the physical ComfyUI package in the checkout
+        shell: bash
+        run: |
+          test -d comfyui/comfyui_infeream
+          test ! -L comfyui/comfyui_infeream
+          test ! -L comfyui/typing/comfyui_infeream
+          git ls-files --error-unmatch comfyui/comfyui_infeream/{__init__,config,nodes,process}.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -24,14 +31,44 @@ jobs:
       - run: python -m build
       - run: python scripts/check_architecture.py --wheel dist/*.whl
       - run: python -m pip install dist/*.whl
-      - run: python -m pytest -q
-      - run: ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py comfyui/ComfyUI-Infeream scripts
+      - run: ty check infeream/cli infeream/workflows/h3_image/edit_decoder.py comfyui/comfyui_infeream scripts
+      - name: Stage installed-wheel tests outside the checkout
+        run: |
+          stage=$(mktemp -d "$RUNNER_TEMP/h3.XXXXXXXX")
+          mkdir "$stage/comfyui"
+          cp -r tests pyproject.toml "$stage/"
+          cp -r comfyui/comfyui_infeream "$stage/comfyui/"
+          echo "H3_STAGE=$stage" >> "$GITHUB_ENV"
+          echo "H3_TEST_INSTALLED_CLI=$(command -v infeream)" >> "$GITHUB_ENV"
+          cd "$stage"
+          unset PYTHONPATH
+          python - <<'PY'
+          import sysconfig
+          from pathlib import Path
+          import infeream
+          assert Path(infeream.__file__).resolve().is_relative_to(sysconfig.get_path("purelib"))
+          PY
+      - name: Require all ComfyUI node tests in both trees
+        run: |
+          unset PYTHONPATH
+          test -x "$H3_TEST_INSTALLED_CLI"
+          for tree in "$GITHUB_WORKSPACE" "$H3_STAGE"; do
+            cd "$tree"
+            python -m pytest -q tests/test_comfyui_node.py --junitxml=node-results.xml
+            python - <<'PY'
+          from xml.etree import ElementTree
+          cases = ElementTree.parse("node-results.xml").findall(".//testcase")
+          assert any(c.get("name") == "test_split_nodes_with_installed_cli" for c in cases)
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          assert not skipped, skipped
+          PY
+          done
+      - run: python -m pytest -q --ignore=tests/test_comfyui_node.py
       - name: Exercise installed wheel outside checkout
         run: |
-          cp -r tests "$RUNNER_TEMP/tests"
-          cp pyproject.toml "$RUNNER_TEMP/pyproject.toml"
-          cd "$RUNNER_TEMP"
-          python -m pytest -q tests --ignore=tests/test_upstream_snapshot.py --ignore=tests/test_architecture.py
+          cd "$H3_STAGE"
+          unset PYTHONPATH
+          python -m pytest -q tests --ignore=tests/test_upstream_snapshot.py --ignore=tests/test_architecture.py --ignore=tests/test_comfyui_node.py
           infeream --help
           infeream plan --pack pack --prompt boat --width 1280 --height 960 --output boat.png --json
           infeream plan --pack pack --prompt blue --reference-image boat.png --output edit.png --json

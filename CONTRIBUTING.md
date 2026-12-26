@@ -9,10 +9,23 @@ CUDA_VISIBLE_DEVICES='' python -m pytest -q
 
 For a packaging change, build both archives in a clean checkout. Install the wheel in a second virtual environment, change to a directory outside the checkout, and run `infeream --help`. With an authorized pack and a supported GPU, run the supported README examples sequentially. Record the source revision, wheel digest, device, actual allocator ceiling, seed and decoded RGB digest for each trained test. [Model assets](docs/assets.md)
 
+The ComfyUI CPU suite requires the installed `infeream` executable on `PATH` or an absolute path in `H3_TEST_INSTALLED_CLI`. It uses an empty temporary pack. All node tests must run without skips. To test the installed wheel, start in the checkout with the second environment active and stage the adapter alongside the tests. Keep the inference source out of the staging directory.
+
+```bash
+python -m pip install pytest
+stage=$(mktemp -d)
+mkdir "$stage/comfyui"
+cp -r tests pyproject.toml "$stage/"
+cp -r comfyui/comfyui_infeream "$stage/comfyui/"
+cd "$stage"
+unset PYTHONPATH
+CUDA_VISIBLE_DEVICES='' python -m pytest -q -rs tests --ignore=tests/test_upstream_snapshot.py --ignore=tests/test_architecture.py
+```
+
 Keep changes focused on one public behavior. Add a regression test when correcting argument validation, resource ownership or image publication. Updates to numerical operators need an independent comparison with the same trained inputs. Document intentional changes to decoded pixels before replacing a golden digest.
 
 For a bug report, give the package revision, Python and PyTorch versions, GPU and driver, task, exit status and a redacted error or JSON report. Remove local paths, private prompts and input images before sharing. For a suspected security issue, contact the maintainer privately before publishing sensitive details or reproduction data.
 
-Optional CUDA checks are opt-in. Use `H3_TEST_CUDA=1 python -m pytest -q -m cuda` for synthetic GPU tests. For trained smoke requests, install the wheel in a fresh environment, copy the product tests (excluding checkout-only test_upstream_snapshot.py and test_architecture.py) to a directory outside the checkout, and run `H3_TEST_PACK="$PACK" python -m pytest -q -m trained` there. Run these two test groups one at a time.
+Optional CUDA checks are opt-in. Use `H3_TEST_CUDA=1 python -m pytest -q -m cuda` for synthetic GPU tests. For trained smoke requests, run `H3_TEST_PACK="$PACK" python -m pytest -q -m trained --ignore=tests/test_upstream_snapshot.py --ignore=tests/test_architecture.py` in the staged directory above. Run these two test groups one at a time.
 
 Set `H3_TEST_Q8_PACK` as well as `H3_TEST_PACK` when running all trained tests. Both variables may point to one pack containing both image denoisers. The Q8 text-generation test uses the fixed teapot prompt and compares decoded pixels against its own Q8 reference.

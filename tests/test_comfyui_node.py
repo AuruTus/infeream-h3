@@ -13,10 +13,12 @@ from typing import Any
 import pytest
 import torch
 
-NODE = Path(__file__).resolve().parents[1] / "comfyui" / "ComfyUI-Infeream"
-pytestmark = pytest.mark.skipif(
-    not NODE.exists(), reason="custom node lives in the H3 checkout"
-)
+NODE = Path(__file__).resolve().parents[1] / "comfyui" / "comfyui_infeream"
+if not NODE.is_dir() or NODE.is_symlink():
+    raise pytest.UsageError(f"Expected the ComfyUI package directory at {NODE}")
+for source in ("__init__.py", "config.py", "nodes.py", "process.py"):
+    if not (NODE / source).is_file():
+        raise pytest.UsageError(f"Missing ComfyUI source file {NODE / source}")
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +39,28 @@ def load_node(path: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleT
     monkeypatch.setitem(sys.modules, spec.name, package)
     spec.loader.exec_module(package)
     return package
+
+
+@pytest.mark.parametrize("host_first", [True, False])
+def test_host_and_python_imports_share_node_classes(
+    monkeypatch: pytest.MonkeyPatch, host_first: bool
+) -> None:
+    monkeypatch.syspath_prepend(str(NODE.parent))
+    if host_first:
+        host = load_node(NODE, "/custom nodes/arbitrary-key", monkeypatch)
+    import comfyui_infeream
+
+    if not host_first:
+        host = load_node(NODE, "/custom nodes/arbitrary-key", monkeypatch)
+
+    assert host.NODE_CLASS_MAPPINGS == comfyui_infeream.NODE_CLASS_MAPPINGS
+    assert host.NODE_CLASS_MAPPINGS == {
+        "InfereamH3GenerateEdit": host.InfereamH3,
+        "InfereamH3Generate": host.InfereamH3Generate,
+        "InfereamH3Edit": host.InfereamH3Edit,
+    }
+    for node in host.NODE_CLASS_MAPPINGS.values():
+        assert node.RETURN_TYPES == ("IMAGE", "STRING")
 
 
 def test_loader_reuses_same_physical_node_and_refuses_foreign_install(
@@ -290,36 +314,28 @@ def test_split_schemas_match_runtime_catalog_and_preserve_legacy_order(
 ):
     package = load_node(NODE, "split_schema", monkeypatch)
     generate = package.InfereamH3Generate.INPUT_TYPES()["required"]
-    assert set(generate) == {
+    geometry = [
         "prompt",
         "seed",
         "resolution_mode",
         "width",
         "height",
         "megapixels",
-        "aspect_ratio",
-        "denoiser",
-    }
+    ]
+    assert list(generate) == [*geometry, "aspect_ratio", "denoiser"]
     assert generate["denoiser"][0] == ["q8"]
     edit = package.InfereamH3Edit.INPUT_TYPES()["required"]
-    assert set(edit) == set(generate) - {"aspect_ratio"} | {
+    assert list(edit) == [
         "reference_image",
-        "decoder",
+        *geometry,
+        "denoiser",
         "fc1_precision",
-    }
+        "decoder",
+    ]
     assert edit["decoder"][0] == ["quintic-v2", "legacy-v1"]
     assert edit["fc1_precision"][0] == ["fp32_highest"]
     legacy = package.InfereamH3.INPUT_TYPES()
-    assert list(legacy["required"]) == [
-        "prompt",
-        "seed",
-        "resolution_mode",
-        "width",
-        "height",
-        "megapixels",
-        "aspect_ratio",
-        "denoiser",
-    ]
+    assert list(legacy["required"]) == list(generate)
     assert list(legacy["optional"]) == ["reference_image", "fc1_precision", "decoder"]
     assert [args for _, args in calls()] == [["capabilities", "--json"]]
 
@@ -354,15 +370,13 @@ def test_split_render_plans_and_forwards_report(fake_cli, monkeypatch, editing):
         assert ("--fc1-precision" in args) == editing
 
 
-def test_split_nodes_with_installed_cli(tmp_path, monkeypatch):
-    cli = os.getenv("H3_TEST_INSTALLED_CLI")
-    pack = os.getenv("H3_TEST_PACK")
-    if not cli or not pack:
-        pytest.skip(
-            "Set H3_TEST_INSTALLED_CLI and H3_TEST_PACK to exercise the installed wheel"
-        )
-    monkeypatch.setenv("INFEREAM_H3_CLI", cli)
-    monkeypatch.setenv("INFEREAM_H3_PACK", pack)
+def test_split_nodes_with_installed_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli = shutil.which(os.getenv("H3_TEST_INSTALLED_CLI", "infeream"))
+    assert cli, "Install infeream-h3 or set H3_TEST_INSTALLED_CLI to its executable"
+    monkeypatch.setenv("INFEREAM_H3_CLI", str(Path(cli).absolute()))
+    monkeypatch.setenv("INFEREAM_H3_PACK", str(tmp_path))
     package = load_node(NODE, "installed_h3", monkeypatch)
     assert package.InfereamH3Generate.INPUT_TYPES()["required"]["denoiser"][0]
     edit = package.InfereamH3Edit()
@@ -385,7 +399,6 @@ def test_split_nodes_with_installed_cli(tmp_path, monkeypatch):
 
     # A valid plan with an empty model directory reaches the installed run
     # command's asset check on CPU. GPU admission is tested separately.
-    monkeypatch.setenv("INFEREAM_H3_PACK", str(tmp_path))
     generate = package.InfereamH3Generate()
     with pytest.raises(
         RuntimeError, match=r"(?s)Infeream run exited with status.*gguf"

@@ -22,7 +22,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {"comfyui", "benchmarks", "research", "scripts", "tests"}
-NODE_ROOT = Path("comfyui/ComfyUI-Infeream")
+NODE_ROOT = Path("comfyui/comfyui_infeream")
 NODE_PACKAGE = "comfyui_infeream"
 CONSOLE_SCRIPTS = {"infeream": "infeream.cli:main"}
 RETIRED_MODULES = {
