@@ -42,9 +42,9 @@ In `capabilities --json`, use `tasks.<task>.profiles.<denoiser>` to find valid p
 
 `--max-bytes` bounds the logical tensor estimate. Use `--device-bytes`, `--pinned-bytes` and `--host-bytes` for separate pool limits. Set `--host-weight-slots` to control host staging (default 2). Optional `--precision pruned-int8` or `--precision pruned-bf16` verifies all main block projection weights at planning and revalidation. Use `--dtype bfloat16` for BF16 compute, including INT8 weights with BF16 activations. Repeat `--lora PATH[:STRENGTH]` for compatible video adapters. The JSON plan includes phase envelopes and scheduling decisions. Estimates do not guarantee device availability. Use a fresh output directory and keep all output paths separate from inputs. The run report includes hashes of encoded PNG frames and, when requested, the WAV file. MP4 uses ffmpeg if available and PyAV otherwise.
 
-The provisional runtime has CPU fixture coverage. The following measurements apply only to the listed earlier revisions.
+The release candidate has CPU fixture coverage. The following measurements apply only to the listed earlier revisions.
 
-## R5 installed-wheel results
+## Historical rectangular edit results
 
 The wheel from H3 `cc404e80a36fabd5dbf2f367ddf558aacd610d6b` used Core `6f7c86be2fac3bb5e83330f4ab7c12f5a246a52b`, PyTorch 2.14.0+cu130 and an 8 GiB RTX 4060 Ti. Each row used the same 768 × 576 teapot reference, seed 2026 and standard decoder. PSNR compares the published RGB8 output with the Q4 FP32 edit at the same size.
 

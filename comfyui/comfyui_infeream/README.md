@@ -10,9 +10,26 @@ export INFEREAM_H3_PACK=/absolute/path/to/model-pack
 ln -sT /path/to/infeream-h3/comfyui/comfyui_infeream /path/to/ComfyUI/custom_nodes/comfyui_infeream
 ```
 
-**Upgrading an existing link.** Stop ComfyUI and use `readlink` to verify which link in `custom_nodes` points to the previous H3 checkout. Repoint that link to `/path/to/infeream-h3/comfyui/comfyui_infeream`. You can keep its existing name. Keep only one installation, restart ComfyUI and install the matching H3 wheel and verify that Generate, Edit, Generate / Edit, Video Generate and Runtime Settings each appear once. If you roll back H3, restore the link target for that revision.
+**Migrating from `ComfyUI-Infeream` to `comfyui_infeream`.** Stop ComfyUI and use `readlink` to verify which link in `custom_nodes` points to the previous H3 checkout. Repoint that link to `/path/to/infeream-h3/comfyui/comfyui_infeream`. You can keep its existing name. Move any duplicate directory outside `custom_nodes`. Install the matching H3 wheel, restart ComfyUI and verify that Generate, Edit, Generate / Edit, Video Generate and Runtime Settings each appear once. If you roll back H3, restore the link target for that revision.
 
 Optionally set `INFEREAM_H3_TIMEOUT_SECONDS` to a positive wall-clock limit per CLI invocation. By default the node waits for completion. A timeout or ComfyUI cancellation terminates the CLI and its worker group.
+
+## Open a workflow
+
+Drag one of these JSON files onto the canvas. Replace `source.png` and `style.png` in Load Image with your own files. Video paths are examples relative to the pack. Match the projection precision and compute dtype to your checkpoint before queuing.
+
+| Workflow | What to set |
+|---|---|
+| [Text to image](example_workflows/t2i.json) | Enter a prompt for a 768 × 512 INT8 image. |
+| [Single-reference edit](example_workflows/single-ref-edit.json) | Choose the source image and a Q4 pack. |
+| [Ordered multi-reference edit](example_workflows/multi-ref-edit.json) | Set the source first, then the style. Use pruned INT8 or BF16. |
+| [Text to video](example_workflows/t2v.json) | Set the denoiser and video VAE. Runtime Settings selects one host slot. |
+| [Image to video](example_workflows/i2v.json) | Choose the first keyframe and a full video VAE. |
+| [Reference to video with audio](example_workflows/ref2v-audio.json) | Choose a reference image, Ref2VA denoiser, full video VAE and audio VAE. |
+
+Image graphs save PNGs. Video graphs preview frames and save MP4 under `output/infeream/`. The audio example also saves WAV and previews it separately.
+
+## Image generation and editing
 
 Under **image/infeream**, add **Infeream H3 Generate** for text-to-image or **Infeream H3 Edit** for editing. Both return IMAGE and a JSON runtime report. Connect the IMAGE output to Preview Image, Save Image or ImageCompare. Use the original Load Image output for the other side of a comparison.
 
@@ -66,6 +83,6 @@ The H3 repository maintains this directory. An ordinary clone of the repository 
 git subtree split --prefix=comfyui/comfyui_infeream <full-h3-commit>
 ```
 
-Use the directory prefix from the selected commit when exporting older revisions. The resulting commit can be used to publish a reproducible export. Apply source changes in this directory. The H3 Python wheel is distributed separately.
+Use the directory prefix from the selected commit when exporting older revisions. The maintainer has not cleared public redistribution. See the repository NOTICE. Apply source changes in this directory. The H3 Python wheel is distributed separately.
 
 For node development, run the lint, format, type and CPU checks in the [H3 contributor instructions](https://github.com/AuruTus/infeream-h3/blob/main/AGENTS.md#validation) from the H3 checkout.

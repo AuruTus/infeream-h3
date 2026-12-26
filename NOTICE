@@ -1,7 +1,10 @@
-Infeream H3 local developer preview
+Infeream H3 local release candidate
 
-Current runtime provenance and reviewed changes are recorded in UPSTREAM.lock.
-Original extraction: AuruTus/infeream, revision 54ca88f4a76cd7a3a8c08758c5e04b3144ef91c6.
+The historical extraction originated from AuruTus/infeream at revision
+54ca88f4a76cd7a3a8c08758c5e04b3144ef91c6.
+UPSTREAM.lock identifies the current runtime pin, the upstream source hashes
+and the reviewed changes maintained in this distribution.
+
 The maintainer has not selected a project license or cleared this extraction
 for public redistribution.
 

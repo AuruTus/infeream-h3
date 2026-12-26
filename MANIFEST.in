@@ -1,6 +1,8 @@
-include CONTRIBUTING.md AGENTS.md
+include CONTRIBUTING.md AGENTS.md CHANGELOG.md
 recursive-include docs *.md *.svg *.sha256
 recursive-include tests *.py
 include UPSTREAM.lock
 recursive-include examples *.sh
 recursive-include scripts *.py
+recursive-include comfyui/comfyui_infeream *.py *.md *.toml requirements.txt
+recursive-include comfyui/comfyui_infeream/example_workflows *.json
