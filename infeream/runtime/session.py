@@ -17,7 +17,7 @@ from infeream.runtime.cuda import (
     timed_event,
 )
 from infeream.runtime.graph import schedule_ordered_groups
-from infeream.runtime.shards import ShardReader
+from infeream.runtime.streaming.shards import ShardReader, ShardReadPlan
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ class StreamingSession:
     def __init__(
         self,
         template: torch.nn.Module,
-        reader: ShardReader,
+        reader: ShardReader[ShardReadPlan],
         stages: Sequence[Sequence[str]],
         *,
         pinned_cap_bytes: int,

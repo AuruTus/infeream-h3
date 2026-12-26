@@ -82,7 +82,11 @@ def require_isolated_fc1_worker() -> None:
     """Only the single synchronous renderer in the dedicated interpreter may enable TF32."""
     spec = getattr(sys.modules["__main__"], "__spec__", None)
     if (
-        getattr(spec, "name", None) != "infeream.workflows.h3_image.edit_worker"
+        getattr(spec, "name", None)
+        not in (
+            "infeream.workflows.h3_image.edit_worker",
+            "infeream.workflows.h3_image.probing.edit_worker",
+        )
         or current_thread() is not main_thread()
     ):
         raise ValueError("tf32_first_five requires the isolated capped edit worker")

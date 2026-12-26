@@ -47,6 +47,10 @@ def qualification_gaps(
     The device profile identifies the GPU and software environment supplied by
     the caller. Hash all model bytes only after cheap identity fields match.
     """
+    if selected.request.references:
+        return (
+            "Version 1 qualification receipts cannot bind ordered BF16 references.",
+        )
     if selected.selected_policy is None or selected.selected_policy.mode != "explicit":
         return ("Qualification requires a fully selected execution profile.",)
     row = json.loads(path.read_text())

@@ -149,3 +149,34 @@ def test_pin_uses_committed_bytes_and_dependency_closure(
     with pytest.raises(ValueError, match="Local release-source drift"):
         sync.main()
     assert model.read_text() == "local change\n"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "infeream.cli.commands.research",
+        "infeream.api.benchmark",
+        "infeream.workflows.h3_image.measured_policy",
+        "infeream.adapters.h3.image_int8_convert",
+    ],
+)
+def test_checkout_only_import_aborts_snapshot(monkeypatch, target):
+    monkeypatch.setattr(sync, "ROOTS", ("infeream.cli",))
+    with pytest.raises(ValueError, match="Checkout-only"):
+        sync.closure({"infeream/cli.py": f"import {target}".encode()})
+
+
+def test_reject_unreachable_locked_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "ROOTS", ("infeream",))
+    files = {"infeream/__init__.py": b"", "infeream/unused.py": b""}
+    sync.write_sources(tmp_path, files)
+    with pytest.raises(ValueError, match="Unreachable"):
+        sync.verify_local(
+            tmp_path,
+            {
+                "roots": list(sync.ROOTS),
+                "files": {p: sync.digest(b) for p, b in files.items()},
+                "deviations": {},
+                "additions": {},
+            },
+        )

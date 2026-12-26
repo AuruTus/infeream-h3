@@ -172,3 +172,85 @@ def test_comfyui_node_can_use_host_images_and_invoke_cli(tmp_path: Path) -> None
         "from importlib import import_module\nimport_module('comfyui_infeream.process')"
     )
     assert not violations(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "path,body,diagnostic",
+    [
+        (
+            "workflows/h3_image/edit_worker.py",
+            "import sys",
+            "invalid probing compatibility alias",
+        ),
+        (
+            "workflows/h3_image/probing/single_worker.py",
+            "def _main() -> None: pass",
+            "invalid private worker entry",
+        ),
+        (
+            "workflows/h3_image/probing/auto_worker.py",
+            "import infeream.cli",
+            "probing -> cli forbidden",
+        ),
+        (
+            "runtime/streaming/ring.py",
+            "import infeream.runtime.weights",
+            "forbidden streaming dependency",
+        ),
+        ("runtime/two_slot.py", "import sys", "compatibility facade"),
+        (
+            "workflows/h3_video/conditioning.py",
+            "import infeream.workflows.h3_video.sampler",
+            "forbidden video conditioning",
+        ),
+        (
+            "cli/commands/video.py",
+            "import infeream.application.contracts",
+            "must use the public API",
+        ),
+        (
+            "application/service.py",
+            "def plan_video(request): pass",
+            "untyped public plan_video",
+        ),
+        ("api/benchmark.py", "", "checkout-only module"),
+        (
+            "cli/router.py",
+            "from infeream.cli.commands import research",
+            "imports forbidden",
+        ),
+        ("api/__init__.py", "import comfyui_infeream", "imports forbidden"),
+    ],
+)
+def test_runtime_boundaries(tmp_path, path, body, diagnostic):
+    source = tmp_path / "infeream" / path
+    source.parent.mkdir(parents=True)
+    source.write_text(body)
+    assert any(diagnostic in error for error in violations(tmp_path))
+
+
+def test_wheel_checks_installed_paths_and_bytes(tmp_path):
+    from zipfile import ZipFile
+
+    from scripts.check_architecture import wheel_violations
+
+    wheel = tmp_path / "bad.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("infeream/api/__init__.py", "modified")
+        archive.writestr("package.data/data/share/infeream-h3/UPSTREAM.lock", "stale")
+        for name in (
+            "package.data/purelib/infeream/api/benchmark.py",
+            "package.data/platlib/comfyui_infeream/__init__.py",
+            "infeream/model.safetensors",
+        ):
+            archive.writestr(name, "")
+    findings = "\n".join(wheel_violations(wheel))
+    for problem in (
+        "benchmark.py",
+        "comfyui_infeream",
+        "model.safetensors",
+        "modified runtime file",
+        "missing runtime files",
+        "mismatched UPSTREAM.lock",
+    ):
+        assert problem in findings

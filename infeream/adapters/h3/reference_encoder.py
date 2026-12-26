@@ -49,14 +49,20 @@ class ReferenceEncoder(nn.Module):
 
 @torch.no_grad()
 def load_reference_encoder(
-    image_directory: Path, device: Union[str, torch.device]
+    image_directory: Path,
+    device: Union[str, torch.device],
+    *,
+    fp16_checkpoint: Path | None = None,
 ) -> ReferenceEncoder:
     cfg = read_image_codec_config(image_directory)
     with torch.device("meta"):
         model = ReferenceEncoder(cfg).to(dtype=torch.float32)
     model.to_empty(device=device)
     targets = dict(model.named_parameters())
-    path = image_directory / "vae/diffusion_pytorch_model.safetensors"
+    path = (
+        fp16_checkpoint or image_directory / "vae/diffusion_pytorch_model.safetensors"
+    )
+    source_dtype = torch.float16 if fp16_checkpoint is not None else torch.float32
     with safe_open(path, framework="pt", device="cpu") as source:
         for key in source.keys():  # noqa: SIM118 - safe_open is not iterable.
             if not key.startswith(("encoder.", "quant_conv.")):
@@ -76,7 +82,7 @@ def load_reference_encoder(
                 if tuple(value.shape) != expected:
                     raise ValueError(f"Invalid causal kernel: {key}")
                 value = value[:, :, -1]
-            if value.dtype != torch.float32 or value.shape != param.shape:
+            if value.dtype != source_dtype or value.shape != param.shape:
                 raise ValueError(f"Incompatible native VAE encoder parameter: {key}")
             param.copy_(value)
     if targets:

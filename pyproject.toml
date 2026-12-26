@@ -5,12 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "infeream-h3"
 version = "0.1.0"
-description = "Single-GPU streamed text-to-image and single-reference editing for the MiniMax H3 family"
+description = "Streamed MiniMax H3 image generation, reference editing and video with optional audio"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "torch==2.14.0", "triton==3.8.0", "gguf==0.17.1", "safetensors==0.8.0",
     "huggingface-hub>=1.0,<2", "tokenizers==0.23.3", "pillow>=11", "numpy>=1.26",
+    "comfy-kitchen==0.2.42", "av",
 ]
 license-files = ["NOTICE"]
 

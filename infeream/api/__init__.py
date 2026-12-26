@@ -30,8 +30,11 @@ from infeream.application.contracts import (
     RunMeasurements,
     RunResult,
     UnsupportedConfiguration,
+    VideoPlan,
+    VideoRequest,
+    VideoResult,
 )
-from infeream.application.service import execute, plan
+from infeream.application.service import execute, execute_video, plan, plan_video
 from infeream.application.service import legacy_request as run_request
 
 if TYPE_CHECKING:
@@ -69,10 +72,15 @@ __all__ = [
     "RunMeasurements",
     "RunResult",
     "UnsupportedConfiguration",
+    "VideoPlan",
+    "VideoRequest",
+    "VideoResult",
     "assess_plan",
     "execute",
+    "execute_video",
     "load_config",
     "plan",
+    "plan_video",
     "product_profile",
     "resolve_capability",
     "run_request",

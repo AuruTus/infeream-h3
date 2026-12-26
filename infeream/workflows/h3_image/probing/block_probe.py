@@ -1,9 +1,12 @@
 """Measure one trained split block per packed size at the requested canvas geometry."""
 
+from collections.abc import Sequence
 from statistics import median
 from time import perf_counter
+from typing import TYPE_CHECKING, Union
 
 import torch
+from torch import Tensor
 
 from infeream.adapters.h3.image_weights import PrunedImageCheckpoint
 from infeream.module.denoisers.image_pruned import interpolate_adaln_curve
@@ -11,8 +14,17 @@ from infeream.workflows.generate_image import _prepare_image_sampling
 from infeream.workflows.h3_image.sampler import PDD_SIGMAS
 from infeream.workflows.h3_image.subblocks import Q4SubblockRunner
 
+if TYPE_CHECKING:
+    from infeream.quant.gguf.weights import GGUFWeights
 
-def block_inputs(weights, device, width, height, token_count):
+
+def block_inputs(
+    weights: "GGUFWeights",
+    device: torch.device,
+    width: int,
+    height: int,
+    token_count: int,
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
     """Use the sampler's positions, tags and trained modulation with seeded activations."""
     checkpoint = PrunedImageCheckpoint(weights, device)
     config = checkpoint.config
@@ -42,7 +54,9 @@ def block_inputs(weights, device, width, height, token_count):
     )
 
 
-def split_runner(reader, block_id, device):
+def split_runner(
+    reader: "GGUFWeights", block_id: int, device: Union[str, torch.device]
+) -> Q4SubblockRunner:
     return Q4SubblockRunner(
         reader,
         (block_id,),
@@ -64,7 +78,14 @@ def _timed_pass(runner, inputs, device):
 
 
 @torch.inference_mode()
-def measure_blocks(weights, groups, device, width, height, token_count):
+def measure_blocks(
+    weights: "GGUFWeights",
+    groups: Sequence[tuple[int, int]],
+    device: torch.device,
+    width: int,
+    height: int,
+    token_count: int,
+) -> tuple[dict[tuple[int, int], tuple[float, float, float]], list[dict], int]:
     inputs = block_inputs(weights, device, width, height, token_count)
     samples = {}
     records = []

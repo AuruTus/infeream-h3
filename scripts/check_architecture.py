@@ -8,6 +8,8 @@ this AST model. A recognized module loader with an unknown target fails closed.
 
 import argparse
 import ast
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -24,6 +26,15 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {"comfyui", "benchmarks", "research", "scripts", "tests"}
 NODE_ROOT = Path("comfyui/comfyui_infeream")
 NODE_PACKAGE = "comfyui_infeream"
+CHECKOUT_ONLY = (
+    "infeream.api.benchmark",
+    "infeream.cli.commands.benchmark",
+    "infeream.cli.commands.policy",
+    "infeream.cli.commands.research",
+    "infeream.workflows.h3_image.measured_policy",
+    "infeream.adapters.h3.image_int8_convert",
+    "infeream.validation",
+)
 CONSOLE_SCRIPTS = {"infeream": "infeream.cli:main"}
 RETIRED_MODULES = {
     "infeream/__main__.py",
@@ -39,7 +50,7 @@ ALLOWED = {
     "root": set(),
     "worker_entry": {"application", "cli"},
     "api": {"application"},
-    "application": {"planning", "workflows", "adapter_metadata"},
+    "application": {"planning", "workflows", "probing", "adapter_metadata"},
     "cli": {"api", "application"},
     "planning": {"allocator_evidence", "graph", "quant", "adapter_metadata"},
     "workflows": {
@@ -66,6 +77,7 @@ ALLOWED = {
     "allocator_evidence": set(),
     "compat": {"module", "adapters", "quant"},
 }
+ALLOWED["probing"] = ALLOWED["workflows"] | {"workflows"}
 # Importing either of these declarations also executes its namespace initializers.
 METADATA = {
     "infeream.adapters.h3.geometry",
@@ -75,6 +87,38 @@ METADATA = {
     "infeream.adapters.h3.assets",
     "infeream.adapters.h3.request_phases",
 }
+# Streaming shares the runtime role. Limit its internal imports to the
+# dependencies needed for shard layout and Q4 stream ordering.
+STREAMING_EDGES = {
+    "infeream.runtime.streaming": {
+        "infeream.runtime.streaming." + name
+        for name in ("ring", "shards", "slots", "two_slot")
+    },
+    "infeream.runtime.streaming.shards": {"infeream.runtime.weights"},
+    "infeream.runtime.streaming.slots": {"infeream.runtime.streaming.shards"},
+    "infeream.runtime.streaming.ring": set(),
+    "infeream.runtime.streaming.two_slot": {
+        "infeream.runtime.cuda",
+        "infeream.runtime.graph",
+    },
+}
+STREAMING_FACADES = {
+    "infeream.runtime.mixed_weights": {
+        "infeream.runtime.streaming.slots": {
+            "MixedWeightPrefetch",
+            "WeightTransferStats",
+            "TensorSchema",
+            "MixedShardPlan",
+            "MixedWeightArena",
+            "MixedWeightSlot",
+            "MixedWeightLayout",
+        }
+    },
+    "infeream.runtime.two_slot": {
+        "infeream.runtime.streaming.two_slot": {"TwoSlotBlockRunner"}
+    },
+}
+
 # These public aliases must remain import-only and may expose only these names.
 FACADES = {
     "infeream.module.checkpoints": {
@@ -108,6 +152,7 @@ UNREACHABLE = {
         "adapters",
         "adapter_metadata",
         "workflows",
+        "probing",
         "module",
         "cli",
         "application",
@@ -117,6 +162,7 @@ UNREACHABLE = {
     "planning": {
         "adapters",
         "workflows",
+        "probing",
         "runtime",
         "module",
         "ops",
@@ -129,6 +175,7 @@ UNREACHABLE = {
         "planning",
         "runtime",
         "workflows",
+        "probing",
         "application",
         "cli",
     },
@@ -139,6 +186,7 @@ UNREACHABLE = {
         "quant",
         "runtime",
         "workflows",
+        "probing",
         "cli",
     },
 }
@@ -150,10 +198,21 @@ LOADERS = {
     "builtins.__import__",
     "runpy.run_module",
 }
-WORKER = "infeream.workflows.h3_image.single_worker"
+H3_IMAGE = "infeream.workflows.h3_image"
+PROBING = f"{H3_IMAGE}.probing"
+PROBING_ALIASES = {
+    f"{H3_IMAGE}.{name}": (f"{PROBING}.{name}", entry)
+    for name, entry in {
+        "auto_probe": "_implementation.main()",
+        "auto_worker": "_implementation.main()",
+        "edit_worker": "raise SystemExit(_implementation._main())",
+        "single_worker": "_implementation._main()",
+    }.items()
+}
+WORKER = f"{PROBING}.single_worker"
 WORKER_ENTRY = ast.dump(
     ast.parse(
-        'if __name__ == "__main__":\n'
+        "def _main() -> None:\n"
         " from infeream.application.service import legacy_request\n"
         " from infeream.cli.commands.q4 import main\n"
         " main(legacy_request, _single_child=True)"
@@ -166,10 +225,18 @@ def _role(module: str) -> str:
         return "comfyui_node"
     if module == "infeream.planning.allocator_evidence":
         return "allocator_evidence"
+    if module in STREAMING_EDGES or module in STREAMING_FACADES:
+        return "runtime"
     if module in FACADES:
         return "compat"
     if module in METADATA:
         return "adapter_metadata"
+    if (
+        module in PROBING_ALIASES
+        or module == PROBING
+        or module.startswith(PROBING + ".")
+    ):
+        return "probing"
     if "." not in module:
         return "root"
     physical = module.split(".")[1]
@@ -179,6 +246,7 @@ def _role(module: str) -> str:
         "adapter_metadata",
         "worker_entry",
         "allocator_evidence",
+        "probing",
     }:
         return f"unclassified({physical})"
     return physical
@@ -296,6 +364,29 @@ def _facade_valid(tree: ast.Module, permitted: dict[str, set[str]]) -> bool:
     return found == public
 
 
+def _streaming_facade_valid(module: str, tree: ast.Module) -> bool:
+    permitted = STREAMING_FACADES[module]
+    body = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    if module == "infeream.runtime.mixed_weights":
+        # Only this mutable quarantine owner needs module identity.
+        alias = ast.parse(
+            "import sys\nfrom infeream.runtime.streaming import slots\n"
+            'sys.modules["infeream.runtime.mixed_weights"] = slots'
+        )
+        actual = ast.Module(body=[*body[:2], *body[-1:]], type_ignores=[])
+        if ast.dump(actual) != ast.dump(alias):
+            return False
+        body = body[2:-1]
+    if not body or not isinstance(body[-1], ast.Assign):
+        return False
+    exports = body[-1].value
+    if not isinstance(exports, (ast.List, ast.Tuple)) or {
+        _literal(item) for item in exports.elts
+    } != set().union(*permitted.values()):
+        return False
+    return _facade_valid(ast.Module(body=body, type_ignores=[]), permitted)
+
+
 def _loader_targets(node: ast.Call, name: str, package: str) -> list[str]:
     args = {kw.arg: kw.value for kw in node.keywords}
     target = _literal(
@@ -400,6 +491,21 @@ def _targets(tree: ast.Module, package: str, module: str) -> list[tuple[int, str
     return edges
 
 
+def _probing_alias_valid(tree: ast.Module, target: str, entry: Optional[str]) -> bool:
+    # The registered alias must share the canonical module's globals, including
+    # when callers replace a binding through the legacy path.
+    source = f"import sys\nimport {target} as _implementation\n"
+    if entry:
+        source += (
+            f"from {PROBING} import _allow_legacy_runpy\n"
+            f'if __name__ == "__main__":\n    {entry}\n'
+            "else:\n    _allow_legacy_runpy(_implementation, __name__)\n    "
+        )
+    expected = ast.parse(source + "sys.modules[__name__] = _implementation")
+    items = tree.body[1:] if ast.get_docstring(tree) is not None else tree.body
+    return ast.dump(ast.Module(body=items, type_ignores=[])) == ast.dump(expected)
+
+
 def _reachable(
     source: str, graph: dict[str, set[str]], forbidden: set[str]
 ) -> Optional[str]:
@@ -480,6 +586,12 @@ def _relative_imports(tree: ast.Module) -> list[tuple[int, str]]:
     return findings
 
 
+def _checkout_only(name: str) -> bool:
+    return any(
+        name == prefix or name.startswith(prefix + ".") for prefix in CHECKOUT_ONLY
+    )
+
+
 def violations(root: Path) -> list[str]:
     modules = {}
     errors = []
@@ -518,10 +630,19 @@ def violations(root: Path) -> list[str]:
         rel = path.relative_to(root)
         package = module if path.name == "__init__.py" else module.rpartition(".")[0]
         owner = _role(module)
+        if _checkout_only(module):
+            errors.append(f"{rel}: checkout-only module")
+        if (
+            module == WORKER
+            and sum(ast.dump(node) == WORKER_ENTRY for node in tree.body) != 1
+        ):
+            errors.append(f"{rel}: invalid private worker entry")
         if owner not in ALLOWED:
             errors.append(f"{rel}: unclassified production package {owner}")
             continue
-        if module in FACADES and not _facade_valid(tree, FACADES[module]):
+        if (module in FACADES and not _facade_valid(tree, FACADES[module])) or (
+            module in STREAMING_FACADES and not _streaming_facade_valid(module, tree)
+        ):
             errors.append(
                 f"{rel}: compatibility facade must re-export its exact public names"
             )
@@ -531,7 +652,8 @@ def violations(root: Path) -> list[str]:
                 and not node.name.startswith("_")
                 and (
                     owner in {"api", "ops"}
-                    or node.name in {"execute", "plan", "load_config"}
+                    or node.name
+                    in {"execute", "plan", "execute_video", "plan_video", "load_config"}
                 )
             ):
                 params = [
@@ -544,7 +666,14 @@ def violations(root: Path) -> list[str]:
                         f"{rel}:{node.lineno}: untyped public {node.name} signature"
                     )
         try:
-            imports = _targets(tree, package, module)
+            if module in PROBING_ALIASES:
+                target, entry = PROBING_ALIASES[module]
+                if not _probing_alias_valid(tree, target, entry):
+                    errors.append(f"{rel}: invalid probing compatibility alias")
+                    continue
+                imports = [(1, owner, target)]
+            else:
+                imports = _targets(tree, package, module)
         except ImportError as exc:
             errors.append(f"{rel}: invalid relative import: {exc}")
             continue
@@ -555,6 +684,8 @@ def violations(root: Path) -> list[str]:
                 errors.append(f"{where}: {target[1:]}")
             elif (
                 top in TOOLS
+                or top == NODE_PACKAGE
+                or _checkout_only(target)
                 or (source in {"cli", "planning", "adapter_metadata"} and top in HEAVY)
                 or (source in {"ops", "module"} and top in {"gguf", "safetensors"})
                 or (source == "ops" and top == "pathlib")
@@ -570,7 +701,26 @@ def violations(root: Path) -> list[str]:
                     if imported and (len(parts) == 1 or imported[-1] != "infeream")
                     else ".".join(parts[:2])
                 )
-                dest = _role(dep)
+                dest = _role(target) if _role(target) == "probing" else _role(dep)
+                if module in STREAMING_EDGES and dep not in STREAMING_EDGES[module]:
+                    errors.append(f"{where}: forbidden streaming dependency {target}")
+                if (
+                    module == "infeream.workflows.h3_video.conditioning"
+                    and dest == "workflows"
+                    and dep
+                    not in {f"{H3_IMAGE}.text", "infeream.workflows.h3_video.codec"}
+                ):
+                    errors.append(
+                        f"{where}: forbidden video conditioning dependency {target}"
+                    )
+                if module == "infeream.cli.commands.video" and dest not in {
+                    "root",
+                    "cli",
+                    "api",
+                }:
+                    errors.append(
+                        f"{where}: video command must use the public API ({target})"
+                    )
                 if module == "infeream.cli.router" and dest not in {"root", "cli"}:
                     errors.append(
                         f"{where}: forbidden router dependency {target}; delegate to a command module"
@@ -621,23 +771,51 @@ def cli_violations(root: Path) -> list[str]:
 
 
 def wheel_violations(wheel: Path) -> list[str]:
+    lock_bytes = (ROOT / "UPSTREAM.lock").read_bytes()
+    lock = json.loads(lock_bytes)
+    expected = lock["files"] | lock["deviations"] | lock["additions"]
     with ZipFile(wheel) as archive:
-        paths = set(archive.namelist())
+        paths = archive.namelist()
         metadata = set()
         errors = []
+        seen = set()
+        locks = 0
         for path in sorted(paths):
+            if path.endswith("/"):
+                continue
             parts = PurePosixPath(path).parts
             if parts[0].endswith(".dist-info"):
                 metadata.add(parts[0])
                 continue
-            # Wheels may put importable modules in either library directory.
             if len(parts) > 2 and parts[0].endswith(".data"):
+                if parts[1:] == ("data", "share", "infeream-h3", "UPSTREAM.lock"):
+                    locks += 1
+                    if archive.read(path) != lock_bytes:
+                        errors.append(f"{wheel.name}: mismatched UPSTREAM.lock")
+                    continue
                 if parts[1] == "scripts":
                     errors.append(f"{wheel.name}: extra executable {path}")
                 if parts[1] in {"purelib", "platlib"}:
                     parts = parts[2:]
-            if parts[0] in TOOLS or "/".join(parts) in RETIRED_MODULES:
-                errors.append(f"{wheel.name}: checkout-only or retired module {path}")
+            installed = "/".join(parts)
+            if (
+                installed not in expected
+                or installed in RETIRED_MODULES
+                or _checkout_only(installed.removesuffix(".py").replace("/", "."))
+            ):
+                errors.append(f"{wheel.name}: unexpected wheel file {path}")
+            elif (
+                installed in seen
+                or hashlib.sha256(archive.read(path)).hexdigest() != expected[installed]
+            ):
+                errors.append(
+                    f"{wheel.name}: duplicate or modified runtime file {path}"
+                )
+            seen.add(installed)
+        if missing := expected.keys() - seen:
+            errors.append(f"{wheel.name}: missing runtime files {sorted(missing)}")
+        if locks != 1:
+            errors.append(f"{wheel.name}: expected one installed UPSTREAM.lock")
         if len(metadata) != 1:
             return [*errors, f"{wheel.name}: expected one .dist-info directory"]
         entries = f"{metadata.pop()}/entry_points.txt"

@@ -1,6 +1,6 @@
 """H3 image and video codecs in native latent units."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from itertools import accumulate
 from math import ceil, pi, prod
@@ -43,6 +43,59 @@ class VideoCodecConfig(ImageCodecConfig):
     decoder_rope_dim_ratio: float = 0.75
     clip_length: int = 17
     token_drop: int = 3
+    # MiniMax H3 video VAE channel statistics, used only by normalized I/O.
+    latents_mean: tuple[float, ...] = (
+        0.858090341091156,
+        -0.9606591463088989,
+        1.0661640167236328,
+        -0.5090325474739075,
+        -0.2727581858634949,
+        -1.3675414323806763,
+        -0.2553254961967468,
+        -0.26907554268836975,
+        -0.5376840829849243,
+        -0.0464097298681736,
+        0.6657370328903198,
+        0.19690127670764923,
+        -0.5460608005523682,
+        -0.4035342037677765,
+        -0.23683024942874908,
+        0.25928452610969543,
+        -0.30133944749832153,
+        0.211341992020607,
+        -1.1206848621368408,
+        0.3581933379173279,
+        -0.04225143790245056,
+        0.2604829967021942,
+        0.22864092886447906,
+        0.7056031823158264,
+    )
+    latents_std: tuple[float, ...] = (
+        1.2223774194717407,
+        1.2767263650894165,
+        1.6831774711608887,
+        1.7549455165863037,
+        1.5636216402053833,
+        2.194143533706665,
+        0.9653137922286987,
+        1.0569885969161987,
+        0.841948926448822,
+        0.7729952931404114,
+        1.8955937623977661,
+        0.946841835975647,
+        0.7996809482574463,
+        0.44988900423049927,
+        0.7197399735450745,
+        0.6936293244361877,
+        2.961095094680786,
+        2.7694199085235596,
+        3.0496184825897217,
+        2.1088054180145264,
+        3.276226282119751,
+        3.1627357006073,
+        2.2816812992095947,
+        2.6127843856811523,
+    )
 
 
 class FrameNorm(nn.GroupNorm):
@@ -224,17 +277,10 @@ class VisualDecoder(nn.Module):
     def __init__(self, cfg: ImageCodecConfig, patch: tuple[int, ...]):
         super().__init__()
         self.patch = patch
+        self.block_runner: Callable[[Tensor, Tensor, Tensor], Tensor] | None = None
         self.channels = cfg.out_channels
         width = cfg.decoder_num_attention_heads * cfg.decoder_attention_head_dim
-        rotary = int(cfg.decoder_attention_head_dim * cfg.decoder_rope_dim_ratio)
-        axes = len(patch)
-        if rotary <= 0 or rotary % (2 * axes):
-            raise ValueError(
-                "Rotary width must provide sine/cosine pairs for each pixel axis"
-            )
-        freq = cfg.decoder_rope_theta ** -torch.arange(
-            0, 1, 2 * axes / rotary, dtype=torch.float32
-        )
+        freq = self.rotary_frequencies(cfg, len(patch))
         self.register_buffer("freq", freq, persistent=False)
         self.freq: Tensor
         self.proj_in = nn.Linear(cfg.latent_channels, width)
@@ -247,7 +293,27 @@ class VisualDecoder(nn.Module):
         self.norm_out = nn.LayerNorm(width, eps=cfg.decoder_norm_eps)
         self.proj_out = nn.Linear(width, self.channels * prod(patch))
 
+    @staticmethod
+    def rotary_frequencies(cfg: ImageCodecConfig, axes: int) -> Tensor:
+        """Rebuild the non-persistent FP32 buffer after meta initialization."""
+        rotary = int(cfg.decoder_attention_head_dim * cfg.decoder_rope_dim_ratio)
+        if rotary <= 0 or rotary % (2 * axes):
+            raise ValueError(
+                "Rotary width must provide sine/cosine pairs for each pixel axis"
+            )
+        return cfg.decoder_rope_theta ** -torch.arange(
+            0, 1, 2 * axes / rotary, dtype=torch.float32
+        )
+
     def forward(self, z: Tensor) -> Tensor:
+        hidden, cos, sin, count, grid = self.prepare_tokens(z)
+        hidden = self.run_blocks(hidden, cos, sin)
+        return self.project_pixels(hidden, count, grid)
+
+    def prepare_tokens(
+        self, z: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, int, tuple[int, ...]]:
+        """Project a tile and prepare its register rows and shape-specific RoPE."""
         batch, _, *grid = z.shape
         tokens = self.proj_in(z.flatten(2).transpose(1, 2))
         regs = self.register_tokens.expand(batch, -1, -1).to(tokens.dtype)
@@ -262,11 +328,22 @@ class VisualDecoder(nn.Module):
         positions = F.pad(positions, (0, 0, 0, regs.size(1) + 1))
         phase = (2 * pi * positions.unsqueeze(-1) * self.freq).flatten(1).repeat(1, 2)
         cos, sin = phase.cos().to(tokens.dtype), phase.sin().to(tokens.dtype)
-        for block in self.transformer_blocks:
-            hidden = block(hidden, cos, sin)
-        hidden = self.norm_out(hidden[:, : tokens.size(1)]).to(
-            self.proj_out.weight.dtype
-        )
+        return hidden, cos, sin, tokens.size(1), tuple(grid)
+
+    def run_blocks(self, hidden: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+        if self.block_runner is None:
+            for block in self.transformer_blocks:
+                hidden = block(hidden, cos, sin)
+        else:
+            hidden = self.block_runner(hidden, cos, sin)
+        return hidden
+
+    def project_pixels(
+        self, hidden: Tensor, token_count: int, grid: tuple[int, ...]
+    ) -> Tensor:
+        """Normalize token rows and unpatchify, excluding register and pad rows."""
+        batch = hidden.size(0)
+        hidden = self.norm_out(hidden[:, :token_count]).to(self.proj_out.weight.dtype)
         pixels = self.proj_out(hidden).reshape(batch, *grid, self.channels, *self.patch)
         axes = len(grid)
         order = [0, axes + 1]
@@ -334,16 +411,37 @@ class VisualCodec(nn.Module):
         self.tile_overlap = 64
         self.preallocate_decode_tiles = False
 
-    def _tiles(self, x: Tensor, op: Callable[[Tensor], Tensor], decode: bool) -> Tensor:
+    def _tile_plan(
+        self, x: Tensor, decode: bool
+    ) -> tuple[int, int, list[int], list[int], list[int], list[int]]:
         ratio = self.spatial_compression_ratio
         src, dst = (ratio, 1) if decode else (1, ratio)
         height, width = x.shape[-2:]
-        if max(height, width) * src <= self.tile_size:
-            return op(x)
         ys, oy = tile_axis(height * src, self.tile_size, self.tile_overlap, ratio)
         xs, ox = tile_axis(width * src, self.tile_size, self.tile_overlap, ratio)
+        return src, dst, ys, oy, xs, ox
+
+    def _decode_tile_inputs(self, z: Tensor) -> Iterator[Tensor]:
+        src, _, ys, _, xs, _ = self._tile_plan(z, True)
+        side = self.tile_size // src
+        for y in ys:
+            for x in xs:
+                yield z[..., y // src : y // src + side, x // src : x // src + side]
+
+    def _tiles(self, x: Tensor, op: Callable[[Tensor], Tensor], decode: bool) -> Tensor:
+        """Decode against already blended neighbors for ComfyUI-style C0 continuity.
+
+        Pinned Diffusers (e24786a5) blends out of place and reuses raw tiles,
+        losing the upper-left contribution at intersections. Encoding uses
+        raw neighboring moments in both implementations.
+        """
+        src, dst, ys, oy, xs, ox = self._tile_plan(x, decode)
+        height, width = x.shape[-2:]
+        if len(ys) == len(xs) == 1:
+            return op(x)
         side = self.tile_size // src
         last: list[Tensor] = []
+        strip = None
         result: list[Tensor] = []
         canvas = None
         preallocate = (
@@ -352,30 +450,50 @@ class VisualCodec(nn.Module):
             and torch.is_inference_mode_enabled()
         )
         for i, y in enumerate(ys):
-            row = [
-                op(x[..., y // src : y // src + side, s // src : s // src + side])
-                for s in xs
-            ]
+            bottom = oy[i] // dst if i < len(oy) else 0
+            new_strip = None
+            left_tail = None
+            row: list[Tensor] = []
             pieces = []
-            for j, tile in enumerate(row):
-                if i:
-                    tile = blend(last[j], tile, oy[i - 1] // dst, -2)
-                if j:
-                    tile = blend(row[j - 1], tile, ox[j - 1] // dst, -1)
-                h = tile.size(-2) - (oy[i] // dst if i < len(oy) else 0)
-                w = tile.size(-1) - (ox[j] // dst if j < len(ox) else 0)
-                pieces.append(tile[..., :h, :w])
+            for j, s in enumerate(xs):
+                tile = op(
+                    x[..., y // src : y // src + side, s // src : s // src + side]
+                )
+                right = ox[j] // dst if j < len(ox) else 0
+                if decode:
+                    if strip is not None:
+                        above = strip.narrow(-1, s, tile.size(-1))
+                        tile = blend(above, tile, strip.size(-2), -2)
+                        del above
+                    if left_tail is not None:
+                        tile = blend(left_tail, tile, left_tail.size(-1), -1)
+                    left_tail = tile[..., -right:] if right else None
+                else:
+                    # The encoder uses ComfyUI's raw-neighbor moment stitching.
+                    row.append(tile)
+                    if i:
+                        tile = blend(last[j], tile, oy[i - 1] // dst, -2)
+                    if j:
+                        tile = blend(row[j - 1], tile, ox[j - 1] // dst, -1)
+                tile = tile[..., : tile.size(-1) - right]
+                if decode and bottom:
+                    if new_strip is None:
+                        new_strip = tile.new_empty(
+                            (*tile.shape[:-2], bottom, width * src)
+                        )
+                    new_strip.narrow(-1, s, tile.size(-1)).copy_(tile[..., -bottom:, :])
+                pieces.append(tile[..., : tile.size(-2) - bottom, :])
                 del tile
             if preallocate:
                 if canvas is None:
-                    canvas = row[0].new_empty(
-                        (*row[0].shape[:-2], height * src, width * src)
+                    canvas = pieces[0].new_empty(
+                        (*pieces[0].shape[:-2], height * src, width * src)
                     )
                 torch.cat(pieces, -1, out=canvas.narrow(-2, y, pieces[0].size(-2)))
-                # Let blended tile storage expire before decoding the next raw row.
-                del pieces
             else:
                 result.append(torch.cat(pieces, -1))
+            del pieces
+            strip = new_strip
             last = row
         return canvas if canvas is not None else torch.cat(result, -2)
 
@@ -417,8 +535,11 @@ class ImageCodec(VisualCodec):
 
 
 class VideoCodec(VisualCodec):
-    def __init__(self, config: VideoCodecConfig):
-        super().__init__(config, True)
+    def __init__(self, config: VideoCodecConfig, *, decode_only: bool = False) -> None:
+        super().__init__(config, True, decode_only=decode_only)
+        self.preallocate_decode_tiles = True
+        # Request-local execution policy; module code owns geometry and blending.
+        self.tile_runner: Callable[[list[Tensor]], Iterator[Tensor]] | None = None
         self.clip_length = config.clip_length
         self.drop = config.token_drop
         self.chunk = ceil(self.clip_length / self.temporal_compression_ratio)
@@ -426,6 +547,8 @@ class VideoCodec(VisualCodec):
         self.overlap = (-self.drop) % self.chunk
 
     def encode(self, x: Tensor) -> GaussianPosterior:
+        if self.decode_only:
+            raise RuntimeError("Video codec was opened for decoding only")
         x = x.to(self.encoder.conv_in.weight.dtype)
         if x.size(2) == 1:
             return posterior(self._moments(x))
@@ -438,32 +561,160 @@ class VideoCodec(VisualCodec):
         moments = torch.cat(chunks, 2)
         return posterior(moments[:, :, : moments.size(2) - self.drop])
 
+    def _latent_stats(self, z: Tensor) -> tuple[Tensor, Tensor]:
+        mean = z.new_tensor(self.config.latents_mean).view(1, -1, 1, 1, 1)
+        std = z.new_tensor(self.config.latents_std).view_as(mean)
+        if mean.size(1) != z.size(1):
+            raise ValueError("Video latent statistics must match the channel count")
+        return mean, std
+
+    def encode_normalized(self, x: Tensor) -> Tensor:
+        """Map RGB [B,3,T,H,W] in [-1,1] to normalized FP32 posterior means."""
+        mean, std = _pixel_stats(x)
+        z = self.encode(((x + 1) * 0.5 - mean) / std).mode().float()
+        center, scale = self._latent_stats(z)
+        return (z - center) / scale
+
+    def decode_normalized(
+        self, z: Tensor, *, frame_sink: Callable[[int, Tensor], None] | None = None
+    ) -> Tensor:
+        """Return CPU FP32 RGB [B,3,T,H,W] in [0,1].
+
+        With a sink, synchronously emit (first frame index, RGB chunk) and
+        return zero frames. The sink must release each chunk on return.
+        """
+        center, scale = self._latent_stats(z)
+        return self._decode(z * scale + center, finalize=True, frame_sink=frame_sink)
+
     def decode(self, z: Tensor) -> Tensor:
-        z = z.to(self.post_quant_conv.weight.dtype)
-        length = z.size(2)
+        """Decode native latent units to raw pixels on the input device."""
+        return self._decode(z, finalize=False)
+
+    def _temporal_plan(self, length: int) -> tuple[int, int, int]:
+        """Return padding, decode windows and retained frames for a non-still clip."""
         ratio = self.temporal_compression_ratio
         pad = (-(length + self.drop)) % self.chunk
-        if pad:
-            z = torch.cat((z, z[:, :, -1:].expand(-1, -1, pad, -1, -1)), 2)
         count = (length + self.drop + pad) // self.chunk - int(self.drop > 0)
-        if count == 0:
-            return self._pixels(z[:, :, :1])[:, :, self.prepad : self.prepad + 1]
-        parts = []
-        tail = None
-        for i in range(count):
-            start = i * self.chunk
-            pixels = self._pixels(z[:, :, start : start + self.chunk + self.overlap])
-            first = pixels[:, :, self.prepad : self.chunk * ratio]
-            if tail is not None:
-                first = blend(tail, first, self.overlap * ratio - self.prepad, 2)
-            parts.append(first)
-            if self.drop:
-                tail = pixels[:, :, self.chunk * ratio + self.prepad :]
-        if tail is not None:
-            parts.append(tail)
-        pixels = torch.cat(parts, 2)
+        if count < 1:
+            pad += self.chunk
+            count += 1
+        # Each padded window yields a full clip plus an overlap carried into
+        # the next window. Only the last overlap contributes extra frames.
+        frames = count * self.clip_length + max(0, self.overlap * ratio - self.prepad)
         trim = sum(
-            (self.clip_length % ratio or ratio) if k % self.chunk == 0 else ratio
+            ratio - self.prepad if k % self.chunk == 0 else ratio
             for k in range(length, length + pad)
         )
-        return pixels[:, :, : pixels.size(2) - trim]
+        return pad, count, frames - trim
+
+    def _decode(
+        self,
+        z: Tensor,
+        *,
+        finalize: bool,
+        frame_sink: Callable[[int, Tensor], None] | None = None,
+    ) -> Tensor:
+        z = z.to(self.post_quant_conv.weight.dtype)
+        length = z.size(2)
+        if length < 1:
+            raise ValueError("Video decoding requires at least one latent frame")
+        if length == 1:
+            # Decode a full repeated clip, keeping its first real frame.
+            pad, count, frames = self.chunk - 1, 1, 1
+        else:
+            pad, count, frames = self._temporal_plan(length)
+        if pad:
+            z = torch.cat((z, z[:, :, -1:].expand(-1, -1, pad, -1, -1)), 2)
+        runner = self.tile_runner
+        if runner is None:
+            return self._decode_windows(
+                z, count, frames, finalize=finalize, frame_sink=frame_sink
+            )
+
+        def run_windows() -> Generator[Tensor]:
+            # A runner may stage all its tiles on the host. Bound that state
+            # to one window for sinks, retaining a single weight pass otherwise.
+            tiles = []
+            for i in range(count):
+                window = z[:, :, i * self.chunk : (i + 1) * self.chunk + self.overlap]
+                tiles.extend(self._decode_tile_inputs(window))
+                if frame_sink is not None or i == count - 1:
+                    yield from runner(tiles)
+                    tiles = []
+
+        decoded = run_windows()
+        try:
+            return self._decode_windows(
+                z,
+                count,
+                frames,
+                finalize=finalize,
+                decoded=decoded,
+                frame_sink=frame_sink,
+            )
+        finally:
+            # Release staged states even if projection or blending raises.
+            decoded.close()
+
+    def _decode_windows(
+        self,
+        z: Tensor,
+        count: int,
+        frames: int,
+        *,
+        finalize: bool,
+        decoded: Iterator[Tensor] | None = None,
+        frame_sink: Callable[[int, Tensor], None] | None = None,
+    ) -> Tensor:
+        split = self.chunk * self.temporal_compression_ratio
+        output = None
+        tail = None
+        cursor = 0
+        for i in range(count):
+            start = i * self.chunk
+            window = z[:, :, start : start + self.chunk + self.overlap]
+            pixels = (
+                self._pixels(window)
+                if decoded is None
+                else self._tiles(window, lambda tile: next(decoded), True)
+            )
+            first = pixels[:, :, self.prepad : split]
+            if tail is not None:
+                first = blend(tail, first, tail.size(2), 2)
+            if output is None:
+                shape = (
+                    *pixels.shape[:2],
+                    frames if frame_sink is None else 0,
+                    *pixels.shape[-2:],
+                )
+                output = (
+                    torch.empty(shape, device="cpu", dtype=torch.float32)
+                    if finalize
+                    else pixels.new_empty(shape)
+                )
+            overlap = pixels[:, :, split + self.prepad :]
+            for part in (first, overlap) if i == count - 1 else (first,):
+                n = min(part.size(2), frames - cursor)
+                if n:
+                    block = part[:, :, :n]
+                    if finalize:
+                        mean, std = _pixel_stats(block)
+                        block = (block * std + mean).clamp_(0, 1)
+                    if frame_sink is None:
+                        output.narrow(2, cursor, n).copy_(block)
+                    else:
+                        frame_sink(cursor, block.to(device="cpu", dtype=torch.float32))
+                    cursor += n
+                    del block
+            # Own just the overlap, even when a slice is already contiguous.
+            tail = overlap.clone() if self.drop and i + 1 < count else None
+            del pixels, first, overlap, part
+        if output is None or cursor != frames:
+            raise RuntimeError("Decoder output does not match the temporal plan")
+        return output
+
+
+def _pixel_stats(x: Tensor) -> tuple[Tensor, Tensor]:
+    mean = x.new_tensor((0.485, 0.456, 0.406), dtype=torch.float32).view(1, 3, 1, 1, 1)
+    std = x.new_tensor((0.229, 0.224, 0.225), dtype=torch.float32).view_as(mean)
+    return mean, std

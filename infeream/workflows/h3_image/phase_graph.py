@@ -12,11 +12,13 @@ from infeream.runtime.pipeline import CompiledPipeline
 class _RequestPhase(torch.nn.Module):
     """Bind one request-scoped, measured operation to its pipeline ports."""
 
-    def __init__(self, operation: Callable[..., torch.Tensor]):
+    def __init__(
+        self, operation: Callable[..., torch.Tensor | tuple[torch.Tensor, ...]]
+    ):
         super().__init__()
         self.operation = operation
 
-    def forward(self, *args: torch.Tensor) -> torch.Tensor:
+    def forward(self, *args: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, ...]:
         return self.operation(*args)
 
 
@@ -24,8 +26,11 @@ def _run_phase_dag(
     tokens: torch.Tensor,
     noise: torch.Tensor,
     encode: Callable[[torch.Tensor], torch.Tensor],
-    sample: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    sample: Callable[..., torch.Tensor],
     decode: Callable[[torch.Tensor], torch.Tensor],
+    *,
+    reference_count: int = 0,
+    encode_references: Callable[[], tuple[torch.Tensor, ...]] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     encoding, sampling, decoding = TEXT_PHASES
     ids = TensorSpec("tokens", (1, "T"), torch.long, "ordered prompt IDs")
@@ -38,9 +43,27 @@ def _run_phase_dag(
     rgb = TensorSpec("pixels", (1, 3, "Y", "X"), torch.float32, "decoded RGB")
     graph = Pipeline((ids, initial))
     graph.add_stage(Stage(encoding, _RequestPhase(encode), (ids,), (features,)))
-    graph.add_stage(
-        Stage(sampling, _RequestPhase(sample), (features, initial), (latent,))
+    refs = tuple(
+        TensorSpec(
+            f"reference_{i}",
+            (1, 24, f"H{i}", f"W{i}"),
+            torch.float32,
+            "clean reference latent",
+        )
+        for i in range(reference_count)
     )
+    if refs:
+        if encode_references is None:
+            raise ValueError("Missing reference encoder")
+        graph.add_stage(
+            Stage("reference_vae", _RequestPhase(encode_references), (), refs)
+        )
+        graph.add_dependency(encoding, "reference_vae")
+    graph.add_stage(
+        Stage(sampling, _RequestPhase(sample), (features, initial, *refs), (latent,))
+    )
+    for ref in refs:
+        graph.add_tensor_dependency("reference_vae", ref.name, sampling, ref.name)
     graph.add_stage(Stage(decoding, _RequestPhase(decode), (latent,), (rgb,)))
     graph.bind_input("tokens", encoding, "tokens")
     graph.bind_input("noise", sampling, "noise")

@@ -1,4 +1,4 @@
-"""Text-only Qwen prefix conditioning for the pruned MiniMax H3 Q4_K_M GGUF."""
+"""Qwen prefix conditioning for the pruned MiniMax H3 Q4_K_M GGUF."""
 
 from dataclasses import dataclass
 from typing import Optional, Union
@@ -30,8 +30,8 @@ class Q4TextEncoder:
     """Read selected embedding rows and stream successive GGUF layers into one dense slot.
 
     The file uses HF projection layout under model.layers and omits the final
-    RMS norm. H3 consumes the residual state after layer 50. No visual tokens,
-    padding mask, or LM head are involved in this text-only path.
+    RMS norm. H3 consumes the residual state after layer 50. Ordered visual spans
+    replace their placeholder rows and receive per-layer DeepStack residuals.
     """
 
     def __init__(
@@ -83,7 +83,7 @@ class Q4TextEncoder:
         tokens: Tensor,
         depth: int = 50,
         *,
-        visual: Optional[QwenVisualInputs] = None,
+        visual: QwenVisualInputs | tuple[QwenVisualInputs, ...] | None = None,
     ) -> Tensor:
         """Return the pre-normalization state of an unpadded [batch, length] token tensor."""
         if not 1 <= depth <= self.config.num_hidden_layers:
@@ -112,28 +112,38 @@ class Q4TextEncoder:
             self.weights.read_into("model.embed_tokens.weight", token * width, rows[i])
         hidden = rows[inverse.to(self.device)]
         del rows
+        spans = (visual,) if isinstance(visual, QwenVisualInputs) else visual or ()
         positions = None
-        if visual is not None:
-            start = visual.start
-            if visual.merged.ndim != 2:
+        previous_stop = 0
+        for span in spans:
+            if positions is None:
+                positions = span.positions
+            start = span.start
+            if span.merged.ndim != 2:
                 raise ValueError("Vision merger must return [rows, width]")
-            stop = start + visual.merged.size(0)
+            stop = start + span.merged.size(0)
             if (
                 tokens.size(0) != 1
-                or not 0 <= start < stop <= tokens.size(1)
-                or visual.merged.shape[1] != width
-                or any(x.shape != visual.merged.shape for x in visual.deepstack)
-                or visual.positions.shape != (3, 1, tokens.size(1))
+                or not previous_stop <= start < stop <= tokens.size(1)
+                or span.merged.shape[1] != width
+                or any(x.shape != span.merged.shape for x in span.deepstack)
+                or (
+                    span.positions is not positions
+                    and not torch.equal(span.positions, positions)
+                )
+                or span.positions.shape != (3, 1, tokens.size(1))
                 or any(
                     x.device != hidden.device or x.dtype != hidden.dtype
-                    for x in (visual.merged, *visual.deepstack)
+                    for x in (span.merged, *span.deepstack)
                 )
             ):
                 raise ValueError(
                     "Multimodal positions or visual embeddings do not match the Qwen input"
                 )
-            positions = visual.positions.to(hidden.device)
-            hidden[0, start:stop].copy_(visual.merged)
+            previous_stop = stop
+            hidden[0, start:stop].copy_(span.merged)
+        if positions is not None:
+            positions = positions.to(hidden.device)
         rotary = TextRotary(self.config).to(device=self.device, dtype=self.dtype)(
             hidden, positions
         )
@@ -150,7 +160,7 @@ class Q4TextEncoder:
             layer.to_empty(device=self.device)
         edit_inputs = (
             EditProjectionInputs(layer, self.weights)
-            if visual is not None and hidden.is_cuda and self.dtype == torch.float32
+            if spans and hidden.is_cuda and self.dtype == torch.float32
             else None
         )
         for i in range(depth):
@@ -163,7 +173,8 @@ class Q4TextEncoder:
             else:
                 arena.begin_layer(prefix)
             hidden = layer(hidden, rotary)
-            if visual is not None and i < len(visual.deepstack):
-                extra = visual.deepstack[i]
-                hidden[0, visual.start : visual.start + extra.size(0)].add_(extra)
+            for span in spans:
+                if i < len(span.deepstack):
+                    extra = span.deepstack[i]
+                    hidden[0, span.start : span.start + extra.size(0)].add_(extra)
         return hidden
