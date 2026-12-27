@@ -9,6 +9,7 @@ from inspect import signature
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Protocol, get_args
 
+from infeream.adapters.h3.assets import InvalidImageCheckpoint
 from infeream.application.contracts import (
     ArtifactPublicationFailure,
     AssetError,
@@ -496,6 +497,8 @@ def _plan_pruned_bf16(
 
         try:
             validate_bf16_loras(request.pack, request.loras, denoiser=request.denoiser)
+        except InvalidImageCheckpoint as exc:
+            raise RequestError(str(exc)) from exc.__cause__
         except OSError as exc:
             raise AssetError(str(exc)) from exc
         except ValueError as exc:
@@ -846,6 +849,8 @@ def execute(execution_plan: ExecutionPlan) -> RunResult:
         ):
             raise ArtifactPublicationFailure(str(exc)) from exc
         raise AssetError(str(exc)) from exc
+    except InvalidImageCheckpoint as exc:
+        raise RequestError(str(exc)) from exc.__cause__
     except ValueError as exc:
         if "nonfinite" in str(exc).lower():
             raise NumericalValidationFailure(str(exc)) from exc
@@ -959,43 +964,13 @@ def _prepare_video(request: VideoRequest) -> tuple[VideoPlan, "SyntheticVideo"]:
         AttentionPolicy,
         TeaCachePolicy,
         VideoBudget,
+        VideoPublicationError,
         VideoRequestSpec,
         prepare_synthetic_video,
     )
     from infeream.workflows.h3_video.token_merge import TokenMergePolicy
 
     sigmas = _video_schedule(request)
-    outputs = [
-        p.resolve() for p in (request.output_wav, request.output_mp4) if p is not None
-    ]
-    if outputs:
-        protected = {
-            p.resolve()
-            for p in (
-                request.checkpoint,
-                request.vae_checkpoint,
-                request.audio_vae_checkpoint,
-                request.preview_gif,
-                request.output_dir,
-                request.keyframe,
-                request.last_keyframe,
-                *request.reference_images,
-                *request.reference_videos,
-                *(path for path, _ in request.loras),
-            )
-            if p is not None
-        }
-        if (
-            len(set(outputs)) != len(outputs)
-            or protected.intersection(outputs)
-            or any(
-                p.parent == request.output_dir.resolve() and p.match("frame_*.png")
-                for p in outputs
-            )
-        ):
-            raise RequestError(
-                "WAV and MP4 destinations must be distinct from other files"
-            )
     try:
         merge = TokenMergePolicy(
             ratio=request.token_merge_ratio,
@@ -1065,6 +1040,8 @@ def _prepare_video(request: VideoRequest) -> tuple[VideoPlan, "SyntheticVideo"]:
         )
     except MemoryError as exc:
         raise StaticAdmissionError(str(exc)) from exc
+    except VideoPublicationError as exc:
+        raise ArtifactPublicationFailure(str(exc)) from exc.__cause__
     except OSError as exc:
         raise AssetError(str(exc)) from exc
     except ValueError as exc:
@@ -1098,6 +1075,8 @@ def _prepare_video(request: VideoRequest) -> tuple[VideoPlan, "SyntheticVideo"]:
         resident_max_heads=estimate.resident_max_heads,
         scheduling_policy=estimate.scheduling_policy,
         schedule_model_version=estimate.schedule_model_version,
+        host_weight_slots=estimate.host_weight_slots,
+        stream_qkv=estimate.stream_qkv,
         peak_phase=estimate.admission.peak_phase
         if estimate.admission is not None
         else None,
@@ -1122,6 +1101,7 @@ def execute_video(plan: VideoPlan) -> VideoResult:
     """
     import torch
 
+    from infeream.workflows.h3_video.request import VideoPublicationError
     from infeream.workflows.stage_metrics import StageRecorder
 
     if not isinstance(plan, VideoPlan):
@@ -1150,6 +1130,8 @@ def execute_video(plan: VideoPlan) -> VideoResult:
         teardown.finish("teardown")
     except (MemoryError, torch.OutOfMemoryError) as exc:
         raise ResourceExhaustedError(str(exc)) from exc
+    except VideoPublicationError as exc:
+        raise ArtifactPublicationFailure(str(exc)) from exc.__cause__
     except OSError as exc:
         raise AssetError(str(exc)) from exc
     except RuntimeError as exc:

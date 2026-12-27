@@ -25,6 +25,16 @@ from infeream.workflows.h3_video.codec import load_video_vae_encoder
 _CHUNK = 16 << 20
 
 
+def prompt_assets(pack: Path) -> tuple[Path, Path, Path, Path]:
+    """Return the model and metadata paths consumed by video conditioning."""
+    return (
+        pack / "text/qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+        pack / "image/text_encoder/config.json",
+        pack / "image/tokenizer/tokenizer.json",
+        pack / "image/processor/preprocessor_config.json",
+    )
+
+
 @dataclass(frozen=True)
 class VideoPrompt:
     weights: Path
@@ -44,17 +54,15 @@ def prepare_prompt(
     """Tokenize on CPU and estimate projection streaming without opening the GGUF."""
     from tokenizers import Tokenizer
 
-    weights = pack / "text/qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
+    weights, settings_path, tokenizer_path, processor = prompt_assets(pack)
     if not weights.is_file():
         raise FileNotFoundError(f"Missing Qwen weights: {weights}")
-    settings = read_config_object(
-        pack / "image/text_encoder/config.json", "text_config"
-    )
+    settings = read_config_object(settings_path, "text_config")
     config = QwenConfig.from_dict(settings)
     if config.hidden_size != text_dim or config.num_hidden_layers < 50:
         raise ValueError("Qwen configuration disagrees with H3 video conditioning")
     try:
-        tokenizer = Tokenizer.from_file(str(pack / "image/tokenizer/tokenizer.json"))
+        tokenizer = Tokenizer.from_file(str(tokenizer_path))
         ids = tuple(tokenizer.encode(prompt, add_special_tokens=False).ids[:4096])
     except Exception as exc:
         raise ValueError("Cannot tokenize H3 video prompt") from exc
@@ -65,11 +73,10 @@ def prepare_prompt(
     tags = None
     image_start = 0
     visual_bytes = 0
-    processor = pack / "image/processor/preprocessor_config.json"
     if keyframe is not None and processor.is_file() and "vision_config" in settings:
         read_config_object(processor)
         vision = VisionConfig.from_dict(
-            read_config_object(pack / "image/text_encoder/config.json", "vision_config")
+            read_config_object(settings_path, "vision_config")
         )
         if vision.out_hidden_size != text_dim:
             raise ValueError("Vision merger width disagrees with H3 video conditioning")

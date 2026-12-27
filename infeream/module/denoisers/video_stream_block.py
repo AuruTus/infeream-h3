@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from traceback import clear_frames
 from typing import Protocol
 
@@ -19,11 +19,17 @@ type GroupedProjection = Callable[[Tensor, Tensor, int], Callable[[int, int], Te
 
 @dataclass(frozen=True)
 class ResidentAttention:
-    """Sparse adapter with a compatible CPU bank fallback and a CUDA group path."""
+    """Sparse adapter with a compatible CPU bank fallback and a CUDA group path.
+
+    A successful resident dispatch reports its width to completed once after
+    submitting every group on the caller's stream. This does not synchronize CUDA.
+    A staged retry never reports the abandoned group's width.
+    """
 
     bank: AttentionFn
     group: AttentionFn
     prepare_group: Callable[[torch.device], AttentionFn] | None = None
+    completed: Callable[[int], None] | None = None
 
     def __call__(self, q: Tensor, k: Tensor, v: Tensor) -> Tensor:
         return self.bank(q, k, v)
@@ -142,6 +148,34 @@ class _FusedRope(Protocol):
 
 
 @dataclass(frozen=True)
+class VideoRotationTable:
+    """Pack one request's immutable positions on the sampling stream.
+
+    Strided [N,half] cos and sin must stay unchanged for the table's lifetime.
+    The contiguous [1,N,1,half,2,2] result has the same dtype and device and
+    exactly the bytes of per-span packing, including signed zero. Construction
+    uses one temporary negated sin. Fused calls borrow read-only spans in
+    stream order without synchronization.
+    """
+
+    cos: Tensor
+    sin: Tensor
+    freqs_cis: Tensor = field(init=False)
+
+    def __post_init__(self) -> None:
+        c, s = self.cos, self.sin
+        if (
+            c.ndim != 2
+            or c.shape != s.shape
+            or c.dtype != s.dtype
+            or c.device != s.device
+        ):
+            raise ValueError("Incompatible video rotation tensors")
+        packed = torch.stack((c, -s, s, c), dim=-1).view(1, len(c), 1, c.size(1), 2, 2)
+        object.__setattr__(self, "freqs_cis", packed)
+
+
+@dataclass(frozen=True)
 class VideoCondition:
     """Projected AdaLN rows [M,6,H], contiguous (start,stop,row) runs and RMS gains."""
 
@@ -155,6 +189,7 @@ class VideoCondition:
     sin: Tensor
     native: bool = False
     fused_rope: _FusedRope | None = None
+    rotation_table: VideoRotationTable | None = None
 
     def validate(self, x: Tensor, inner: int) -> None:
         n, h = x.shape
@@ -236,14 +271,29 @@ class VideoCondition:
         q, k, v = qkv.view(n, 3, -1, d).unbind(1)
         fused = self.fused_rope if self.native and qkv.is_cuda else None
         if fused is not None:
+            # A merge or same-length reorder replaces the position tensors.
+            # Either change invalidates the original request's packed rows.
+            table = self.rotation_table
+            packed = (
+                table.freqs_cis[0, start:stop]
+                if table is not None
+                and table.cos is self.cos
+                and table.sin is self.sin
+                and table.freqs_cis.dtype == q.dtype
+                and table.freqs_cis.device == q.device
+                else None
+            )
             for i in range(0, n, 256):
                 span = slice(i, i + 256)
-                c, s = cos[span], sin[span]
-                freqs_cis = (
-                    torch.stack((c, -s, s, c), dim=-1)
-                    .reshape(1, len(c), 1, half, 2, 2)
-                    .to(q.dtype)
-                )
+                if packed is None:
+                    c, s = cos[span], sin[span]
+                    freqs_cis = (
+                        torch.stack((c, -s, s, c), dim=-1)
+                        .reshape(1, len(c), 1, half, 2, 2)
+                        .to(q.dtype)
+                    )
+                else:
+                    freqs_cis = packed[span].unsqueeze(0)
                 fused(
                     q[None, span],
                     k[None, span],
@@ -276,10 +326,11 @@ class VideoCondition:
         """Consume private contiguous [N,3I] scratch; mutate its strided Q/K views.
 
         Native CUDA uses the optional ComfyUI fused RMSNorm/RoPE operator.
-        Its rounding can differ from the PyTorch fallback. V is unchanged. Temporary
-        rotation tables cover at most 256 rows in Q's dtype/device. All work
-        and scratch consumption occur on the caller's current stream; the
-        returned [N,I] attention result has QKV's dtype/device.
+        Its rounding can differ from the PyTorch fallback. V is unchanged.
+        Each fused span borrows a contiguous view of the request's rotation
+        table or packs up to 256 rows in Q's dtype and device. All work and
+        scratch consumption occur on the caller's current stream. The returned
+        [N,I] attention result has QKV's dtype and device.
         """
         n = len(qkv)
         q, k, v = self.apply_qk_norm_rope(qkv, 0, n)
@@ -617,7 +668,7 @@ def chunked_video_block(
                     attention_started = True
                     prepare = chunked_attention.prepare_group
                     try:
-                        return _attend_groups(
+                        result = _attend_groups(
                             x,
                             condition,
                             inner,
@@ -630,6 +681,10 @@ def chunked_video_block(
                         # and partial groups before allocating the staged path.
                         del project_group
                         clear_frames(error.__traceback__)
+                    else:
+                        if chunked_attention.completed is not None:
+                            chunked_attention.completed(group)
+                        return result
 
         def bank(dtype: torch.dtype) -> Tensor:
             return torch.empty(

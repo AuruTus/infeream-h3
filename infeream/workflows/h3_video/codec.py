@@ -8,7 +8,8 @@ from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from stat import S_ISREG
+from tempfile import TemporaryDirectory, mkdtemp
 
 import torch
 from safetensors import SafetensorError, safe_open
@@ -431,23 +432,25 @@ def decode_video_latents_streamed_to_frames(
             or chunk.shape[-2:] != (grid.height, grid.width)
         ):
             raise ValueError("Decoded RGB chunk disagrees with video geometry")
-        hashes.extend(_publish_frames(chunk, output_dir, start))
+        hashes.extend(_publish_frames(chunk, destination, start))
 
-    with _load_stock(
-        checkpoint,
-        device,
-        decoder_head_dim,
-        False,
-        dtype,
-        encoder_only=False,
-        streaming=True,
-    ) as codec:
-        output_dir.mkdir(parents=True, exist_ok=True)
+    with (
+        _load_stock(
+            checkpoint,
+            device,
+            decoder_head_dim,
+            False,
+            dtype,
+            encoder_only=False,
+            streaming=True,
+        ) as codec,
+        _frame_sequence(output_dir, streaming=True) as destination,
+    ):
         codec.decode_normalized(
             latents.to(device=device, dtype=torch.float32), frame_sink=publish
         )
-    if len(hashes) != grid.frames:
-        raise ValueError("Published frame count disagrees with video geometry")
+        if len(hashes) != grid.frames:
+            raise ValueError("Published frame count disagrees with video geometry")
     return hashes
 
 
@@ -479,6 +482,68 @@ def _validate_rgb(rgb: Tensor) -> None:
     low, high = torch.aminmax(rgb)
     if not (0 <= low and high <= 1):
         raise ValueError("Expected finite RGB in [0,1]")
+
+
+def is_video_frame(path: Path) -> bool:
+    """Match exactly the zero-padded names emitted by the video writer."""
+    return (
+        re.fullmatch(r"frame_(?:[0-9]{6}|[1-9][0-9]{6,})\.png", path.name) is not None
+    )
+
+
+def _previous_frames(directory: Path) -> list[Path]:
+    frames = [path for path in directory.iterdir() if is_video_frame(path)]
+    frames.sort(key=lambda path: int(path.stem[6:]))
+    for index, path in enumerate(frames):
+        if (
+            path.name != f"frame_{index:06d}.png"
+            or path.is_symlink()
+            or not path.is_file()
+        ):
+            raise FileExistsError(f"Not a replaceable frame sequence: {path}")
+        with path.open("rb") as source:
+            if source.read(8) != b"\x89PNG\r\n\x1a\n":
+                raise FileExistsError(f"Refusing to replace a non-PNG file: {path}")
+    return frames
+
+
+def _install_frames(staged: Path, directory: Path, previous: list[Path]) -> None:
+    # Move old frames out first so even during installation there are never
+    # two runs visible together. Keep the backup if recovery itself fails.
+    backup = Path(mkdtemp(dir=directory))
+    installed: list[Path] = []
+    try:
+        for path in previous:
+            path.replace(backup / path.name)
+        for path in sorted(staged.iterdir()):
+            installed.append(path.replace(directory / path.name))
+    except BaseException as exc:
+        try:
+            for path in installed:
+                path.unlink()
+            for path in backup.iterdir():
+                path.rename(directory / path.name)
+            backup.rmdir()
+        except OSError as recovery:
+            exc.add_note(f"Frame recovery failed, check {backup}: {recovery}")
+        raise
+    for path in backup.iterdir():
+        path.unlink()
+    backup.rmdir()
+
+
+@contextmanager
+def _frame_sequence(directory: Path, *, streaming: bool = False) -> Generator[Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    previous = _previous_frames(directory)
+    if streaming and not previous:
+        # A fresh streamed decode exposes each finalized chunk immediately.
+        yield directory
+        return
+    with TemporaryDirectory(dir=directory) as temp:
+        staged = Path(temp)
+        yield staged
+        _install_frames(staged, directory, previous)
 
 
 def _write_png(pixels: Tensor, staged: Path, destination: Path) -> str:
@@ -518,8 +583,21 @@ def _publish_frames(rgb: Tensor, output_dir: Path, start: int) -> list[str]:
 def save_video_frames(rgb: Tensor, output_dir: Path) -> list[str]:
     """Publish frame_000000.png onwards. Hash the encoded bytes in time order."""
     _validate_rgb(rgb)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    return _publish_frames(rgb, output_dir, 0)
+    with _frame_sequence(output_dir) as destination:
+        return _publish_frames(rgb, destination, 0)
+
+
+def validate_gif_destination(path: Path) -> None:
+    """Only replace regular GIFs, even when an unrelated asset was supplied."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not S_ISREG(info.st_mode):
+        raise ValueError(f"Unsafe GIF destination: {path}")
+    with path.open("rb") as existing:
+        if existing.read(6) not in (b"GIF87a", b"GIF89a"):
+            raise ValueError(f"Refusing to replace a non-GIF file: {path}")
 
 
 def save_video_gif(rgb: Tensor, path: Path, *, fps: int = 24) -> Path:
@@ -529,6 +607,7 @@ def save_video_gif(rgb: Tensor, path: Path, *, fps: int = 24) -> Path:
     _validate_rgb(rgb)
     if type(fps) is not int or fps <= 0:
         raise ValueError("Expected a positive integer GIF frame rate")
+    validate_gif_destination(path)
     frames = []
     for frame in rgb[0].unbind(1):
         pixels = frame.detach().permute(1, 2, 0).mul(255).round().byte().cpu().numpy()

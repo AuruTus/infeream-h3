@@ -9,8 +9,8 @@ Only metadata, including a fresh managed storage lease, changes per tile.
 """
 
 import os
-from collections.abc import Callable, Mapping
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from math import gcd, lcm
@@ -209,21 +209,41 @@ def is_pinned_allocation_error(error: RuntimeError | MemoryError) -> bool:
 class PinnedHostRing:
     """Private fixed host storage. The producer never publishes partial reads."""
 
-    def __init__(self, tile_bytes: int, slots: int = 4, *, pinned: bool = True) -> None:
+    def __init__(
+        self,
+        tile_bytes: int,
+        slots: int = 4,
+        *,
+        pinned: bool = True,
+        fallback_slots: int | None = None,
+    ) -> None:
         if min(slots, tile_bytes) < 1:
             raise ValueError("invalid host ring dimensions")
-        try:
-            storage = torch.empty(
-                (slots, tile_bytes), dtype=torch.uint8, device="cpu", pin_memory=pinned
-            )
-        except (RuntimeError, MemoryError) as error:
-            if not pinned or not is_pinned_allocation_error(error):
-                raise
-            raise MemoryError(
-                f"Unable to allocate pinned weight ring ({slots} slots, "
-                f"{slots * tile_bytes} logical bytes). Reduce host_weight_slots "
-                "or attention staging sizes, or free pinned memory from other requests."
-            ) from error
+        if fallback_slots is not None and not 1 <= fallback_slots < slots:
+            raise ValueError("fallback_slots must be positive and smaller than slots")
+        # Retry only a recognized failure of the optional pinned allocation.
+        # Device and stream setup errors must propagate unchanged.
+        while True:
+            try:
+                storage = torch.empty(
+                    (slots, tile_bytes),
+                    dtype=torch.uint8,
+                    device="cpu",
+                    pin_memory=pinned,
+                )
+            except (RuntimeError, MemoryError) as error:
+                if not pinned or not is_pinned_allocation_error(error):
+                    raise
+                if fallback_slots is None:
+                    raise MemoryError(
+                        f"Unable to allocate pinned weight ring ({slots} slots, "
+                        f"{slots * tile_bytes} logical bytes). Reduce host_weight_slots "
+                        "or attention staging sizes, or free pinned memory from other requests."
+                    ) from error
+                slots, fallback_slots = fallback_slots, None
+            else:
+                break
+        self.slots = slots
         self._buffers = storage.unbind()
         self._views = tuple(memoryview(t.numpy()) for t in self._buffers)
         self.pinned_bytes = slots * tile_bytes if pinned else 0
@@ -328,6 +348,42 @@ class _Quarantine:
 _QUARANTINE = _Quarantine()
 
 
+def _source_identity(fd: int) -> tuple[int, int, int, int, int]:
+    """A descriptor number can be reused between dispatches."""
+    stat = os.fstat(fd)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@dataclass(frozen=True)
+class _PendingPrefix:
+    generation: int
+    fd: int
+    base: int
+    source: tuple[int, int, int, int, int]
+    tiles: tuple[tuple[WeightTileSpec, torch.dtype], ...]
+    jobs: tuple[Future[bool], ...]
+
+
+def _retire_prefix(
+    jobs: Iterable[Future[bool]], primary: BaseException | None = None
+) -> None:
+    """Join every host writer before draining or reusing its destination."""
+    first = primary
+    for job in jobs:
+        try:
+            error = job.exception()
+        except CancelledError as cancelled:
+            error = cancelled
+        if error is None:
+            continue
+        if first is None:
+            first = error
+        elif first is not error:
+            first.add_note(f"additional prefetch failure: {error!r}")
+    if primary is None and first is not None:
+        raise first
+
+
 class SubBlockStreamPipeline:
     """Synchronous run boundary around a bounded asynchronous pipeline.
 
@@ -347,6 +403,7 @@ class SubBlockStreamPipeline:
         *,
         device: str | torch.device = "cpu",
         host_slots: int = 4,
+        fallback_host_slots: int | None = None,
         device_slots: int = 2,
         serial: bool = False,
         streams: RingStreams | None = None,
@@ -359,16 +416,8 @@ class SubBlockStreamPipeline:
             else None
         )
         self._generation = 0
-        self._pending: (
-            tuple[
-                int,
-                int,
-                int,
-                tuple[tuple[WeightTileSpec, torch.dtype], ...],
-                tuple[Future[bool], ...],
-            ]
-            | None
-        ) = None
+        self._pending: _PendingPrefix | None = None
+        self.qkv_releases = 0
         self.profiler = profiler
         self.plan = plan
         target = torch.device(device)
@@ -378,10 +427,15 @@ class SubBlockStreamPipeline:
         if self._streams.device != target:
             raise ValueError("stream device mismatch")
         self.host = PinnedHostRing(
-            plan.tile_bytes, host_slots, pinned=target.type == "cuda"
+            plan.tile_bytes,
+            host_slots,
+            pinned=target.type == "cuda",
+            fallback_slots=fallback_host_slots,
         )
         self.device = DeviceTileRing(plan.tile_bytes, device_slots, device=target)
-        self._h2d_done_event = tuple(self._streams.token() for _ in range(host_slots))
+        self._h2d_done_event = tuple(
+            self._streams.token() for _ in range(self.host.slots)
+        )
         self._compute_done_event = tuple(
             self._streams.token() for _ in range(device_slots)
         )
@@ -443,13 +497,27 @@ class SubBlockStreamPipeline:
                     self.host._views = ()
                     self.host._buffers = ()
                     self.device._buffers = ()
-                finally:
-                    # Shutdown joins all readers but does not report fence failures.
+                except BaseException as error:
                     if pending is not None:
-                        for job in pending[-1]:
-                            job.result()
+                        _retire_prefix(pending.jobs, error)
+                    raise
+                # Shutdown joins all readers but does not report fence failures.
+                if pending is not None:
+                    _retire_prefix(pending.jobs)
         finally:
             self._lock.release()
+
+    def _prefetch(self, h: int, spec: WeightTileSpec, fd: int, base: int) -> bool:
+        """Wait for prior DMA, then stage bytes only. The caller submits all copies."""
+        self._h2d_done_event[h].synchronize()
+        if self._stop.is_set():
+            return False
+        try:
+            self.host._read(h, fd, spec, base, self.profiler)
+        except (OSError, EOFError, RuntimeError):
+            # Retry a speculative read miss on demand. Fence failures are fatal.
+            return False
+        return not self._stop.is_set()
 
     @torch.inference_mode()
     def run(
@@ -462,6 +530,7 @@ class SubBlockStreamPipeline:
         matrices: Mapping[str, tuple[int, torch.dtype]] | None = None,
         next_matrices: Mapping[str, tuple[int, torch.dtype]] | None = None,
         host_capture: Mapping[str, torch.Tensor] | None = None,
+        after_qkv: Callable[[], None] | None = None,
     ) -> None:
         """Read packed tiles or independent (byte offset, storage dtype) matrices.
 
@@ -469,6 +538,11 @@ class SubBlockStreamPipeline:
         Persistent rings prefetch at most one host ring from next_matrices
         using the same fd and base. Host capture writes caller-owned CPU
         matrices in storage dtype before release of each staging slot.
+
+        after_qkv runs on the compute stream once the final QKV borrow has
+        expired and its last-use event has been recorded. It must use owned
+        storage only. The copy stream can reuse that slot during attention.
+        qkv_releases counts callback invocations across this ring's lifetime.
         """
         if not self._lock.acquire(False):
             raise RuntimeError("ring busy")
@@ -479,7 +553,10 @@ class SubBlockStreamPipeline:
             if self.device._lease is not None:
                 self._drain()
             discard = self._stop.is_set()
-            self._stop.clear()
+            pending, self._pending = self._pending, None
+            # Keep all outstanding jobs reachable through stream setup and
+            # demand-reader submission, including partially submitted prefixes.
+            jobs: list[Future[bool]] = []
             try:
                 tiles = self._tiles(matrices)
                 prefix = ()
@@ -487,21 +564,22 @@ class SubBlockStreamPipeline:
                     prefix = self._tiles(next_matrices)[: len(self._h2d_done_event)]
                 self._generation += 1
                 staged = ()
-                if self._pending is not None:
-                    generation, source, origin, expected, jobs = self._pending
-                    self._pending = None
-                    if not discard and (generation, source, origin, expected) == (
-                        self._generation,
-                        fd,
-                        base,
-                        tiles[: len(expected)],
+                identity = _source_identity(fd) if prefix or pending else None
+                if pending is not None:
+                    if (
+                        not discard
+                        and pending.generation == self._generation
+                        and pending.fd == fd
+                        and pending.base == base
+                        and pending.source == identity
+                        and pending.tiles == tiles[: len(pending.tiles)]
                     ):
-                        staged = jobs
+                        staged = pending.jobs
                     else:
-                        # Retire every host writer before surfacing a fence failure.
-                        wait(jobs)
-                        for job in jobs:
-                            job.result()
+                        obsolete, pending = pending, None
+                        _retire_prefix(obsolete.jobs)
+                if discard:
+                    self._stop.clear()
                 compute = self._streams.compute
                 cross_stream = False
                 if compute is not None:
@@ -510,39 +588,30 @@ class SubBlockStreamPipeline:
                     if cross_stream:
                         compute.wait_stream(caller)
                 timing = self._dispatch(
-                    fd, base, consume, mark, tiles, staged, host_capture
+                    fd, base, consume, mark, tiles, staged, host_capture, after_qkv
                 )
+                pending = None
+                if self._pool and prefix:
+                    assert identity is not None
+                    for h, (spec, _) in enumerate(prefix):
+                        jobs.append(
+                            self._pool.submit(self._prefetch, h, spec, fd, base)
+                        )
+                    self._pending = _PendingPrefix(
+                        self._generation + 1, fd, base, identity, prefix, tuple(jobs)
+                    )
             except BaseException as error:
+                self.cancel()
+                if pending is not None:
+                    _retire_prefix(pending.jobs, error)
+                _retire_prefix(jobs, error)
                 try:
                     self._drain()
                 except BaseException as cleanup:
                     error.add_note(f"ring drain failed: {cleanup}")
-                    raise error from cleanup
+                    if error.__cause__ is None:
+                        raise error from cleanup
                 raise
-            if self._pool and prefix:
-
-                def prefetch(h: int, spec: WeightTileSpec) -> bool:
-                    self._h2d_done_event[h].synchronize()
-                    if self._stop.is_set():
-                        return False
-                    try:
-                        self.host._read(h, fd, spec, base, self.profiler)
-                    except (OSError, EOFError, RuntimeError):
-                        # A speculative read miss is retried by the demand reader.
-                        # Keep DMA fence failures outside this recovery path.
-                        return False
-                    return True
-
-                self._pending = (
-                    self._generation + 1,
-                    fd,
-                    base,
-                    prefix,
-                    tuple(
-                        self._pool.submit(prefetch, h, spec)
-                        for h, (spec, _) in enumerate(prefix)
-                    ),
-                )
             if not self._pool or self.profiler or compute is None or cross_stream:
                 self._drain()
             if timing and self.profiler:
@@ -599,6 +668,7 @@ class SubBlockStreamPipeline:
         tiles: tuple[tuple[WeightTileSpec, torch.dtype], ...],
         staged: tuple[Future[bool], ...],
         host_capture: Mapping[str, torch.Tensor] | None,
+        after_qkv: Callable[[], None] | None,
     ) -> _DeviceTimes | None:
         profile = self.profiler
         timing = (
@@ -660,7 +730,7 @@ class SubBlockStreamPipeline:
                 h, d = i % hosts, i % devices
                 started = perf_counter() if profile else 0.0
                 prefetched = i < len(staged) and staged[i].result()
-                if not prefetched and not wait(ready[h]):
+                if (not prefetched and not wait(ready[h])) or self._stop.is_set():
                     # Surface the reader failure only for a cooperative stop.
                     # A callback exception remains primary during the join.
                     reader.result()
@@ -715,6 +785,14 @@ class SubBlockStreamPipeline:
                     if mark:
                         mark(i, "compute_end")
                     self._compute_done_event[d].record()
+                    if (
+                        after_qkv is not None
+                        and tile.matrix == "qkv"
+                        and tiles[i + 1][0].matrix != "qkv"
+                        and not self._stop.is_set()
+                    ):
+                        self.qkv_releases += 1
+                        after_qkv()
                 if self._stop.is_set():
                     reader.result()
                     raise CancelledError()

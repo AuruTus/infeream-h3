@@ -4,6 +4,7 @@ import json
 import wave
 from dataclasses import replace
 from hashlib import sha256
+from math import prod
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +16,13 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import Tensor
 
-from infeream.api import InvalidRequest, VideoRequest, execute_video, plan_video
+from infeream.api import (
+    ArtifactPublicationFailure,
+    InvalidRequest,
+    VideoRequest,
+    execute_video,
+    plan_video,
+)
 from infeream.cli import main
 from infeream.module.codecs.audio import AudioCodecConfig, AudioVAEDecoder
 
@@ -334,3 +341,159 @@ def test_community_video_schedule_ignores_research_controls(
             monkeypatch.setenv("INFEREAM_SM89_R1", hint)
             monkeypatch.setenv("INFEREAM_SM89_R3", reader)
             assert plan_video(spec) == baseline
+
+
+def test_frame_replacement_and_publication_failure(
+    assets: Path, tmp_path: Path
+) -> None:
+    directory = tmp_path / "frames"
+    request = VideoRequest(
+        assets / "dit.safetensors",
+        directory,
+        prompt="moving clouds",
+        text_encoder_pack=assets,
+        vae_checkpoint=assets / "vae.safetensors",
+    )
+    alias = tmp_path / "alias.gif"
+    alias.hardlink_to(assets / "image/tokenizer/tokenizer.json")
+    for path in (alias, directory / "frame_000000.png"):
+        with pytest.raises(InvalidRequest, match="distinct"):
+            plan_video(replace(request, preview_gif=path))
+
+    install = Path.replace
+
+    def fail_second(path: Path, target: Path) -> Path:
+        if target == directory / "frame_000001.png":
+            raise PermissionError("second frame denied")
+        return install(path, target)
+
+    with (
+        patch("infeream.quant.gguf.weights.GGUFWeights"),
+        patch("infeream.workflows.h3_image.text.Q4TextEncoder") as encoder,
+    ):
+        encoder.return_value.return_value = torch.ones(1, 2, _TEXT)
+        execute_video(plan_video(request))
+        notes = directory / "frame_notes.png"
+        notes.write_bytes(b"keep")
+        previous = {p: p.read_bytes() for p in directory.iterdir()}
+        with (
+            patch.object(Path, "replace", fail_second),
+            pytest.raises(ArtifactPublicationFailure, match="second frame") as error,
+        ):
+            execute_video(plan_video(replace(request, seed=42)))
+        assert isinstance(error.value.__cause__, PermissionError)
+        assert {p: p.read_bytes() for p in directory.iterdir()} == previous
+        result = execute_video(plan_video(replace(request, frames=1)))
+        first = directory / "frame_000000.png"
+        assert set(directory.iterdir()) == {first, notes}
+        assert notes.read_bytes() == b"keep"
+        assert sha256(first.read_bytes()).hexdigest() == result.frame_sha256s[0]
+
+
+def _write_convrot_header(path: Path) -> None:
+    """Sparse full-width INT8 fixture. Only the header and ConvRot metadata use disk."""
+    hidden, inner, ffn = 5376, 7168, 14336
+    metadata = b'{"convrot":true,"convrot_groupsize":256}'
+    header = {}
+    offset = 0
+
+    def add(name: str, dtype: str, *shape: int) -> None:
+        nonlocal offset
+        end = offset + prod(shape) * {"I8": 1, "U8": 1, "BF16": 2, "F32": 4}[dtype]
+        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, end]}
+        offset = end
+
+    add("adaln_t_table", "F32", 1025, 8)
+    add("rope.inv_freq", "F32", 16)
+    add("final_layer.norm.weight", "BF16", hidden)
+    for name, rows, cols in (
+        ("condition_proj", hidden, _TEXT),
+        ("video_patch_proj", hidden, 96),
+        ("audio_patch_proj", hidden, 32),
+        ("final_layer.video_out", 96, hidden),
+        ("final_layer.audio_out", 32, hidden),
+        ("final_layer.adaln_proj.linear", 2 * hidden, 8),
+    ):
+        add(name + ".weight", "BF16", rows, cols)
+        add(name + ".bias", "BF16", rows)
+    projections = []
+    for layer in range(4):
+        prefix = f"blocks.{layer}."
+        for name, rows, cols in (
+            ("attn.qkv_proj", 3 * inner, hidden),
+            ("attn.out_proj", hidden, inner),
+            ("mlp.fc1", 2 * ffn, hidden),
+            ("mlp.fc2", hidden, ffn),
+        ):
+            add(prefix + name + ".weight", "I8", rows, cols)
+            add(prefix + name + ".weight_scale", "F32", rows, 1)
+            projections.append(prefix + name)
+        for name in ("norm1", "norm2", "attn.q_norm", "attn.k_norm"):
+            add(
+                prefix + name + ".weight",
+                "BF16",
+                128 if name.startswith("attn") else hidden,
+            )
+        add(prefix + "adaln_proj.linear.weight", "BF16", 18 * hidden, 8)
+        add(prefix + "adaln_proj.linear.bias", "BF16", 18 * hidden)
+    payload = offset
+    for name in projections:
+        add(name + ".comfy_quant", "U8", len(metadata))
+    raw = json.dumps(header).encode()
+    raw += b" " * (-len(raw) % 8)
+    with path.open("wb") as target:
+        target.write(len(raw).to_bytes(8, "little") + raw)
+        target.seek(8 + len(raw) + payload)
+        target.write(metadata * len(projections))
+
+
+def test_greedy_streamed_qkv_admission(
+    assets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkpoint = tmp_path / "int8.safetensors"
+    _write_convrot_header(checkpoint)
+    spec = VideoRequest(
+        checkpoint,
+        tmp_path / "frames",
+        1280,
+        704,
+        39,
+        steps=4,
+        prompt=" ".join(["clouds"] * 27),
+        text_encoder_pack=assets,
+        vae_checkpoint=assets / "vae.safetensors",
+        device="cuda",
+        dtype="bfloat16",
+        precision="pruned-int8",
+        max_bytes=12 << 30,
+        attention_mode="sparse_stream_kv",
+    )
+    with patch("torch.cuda._lazy_init", side_effect=AssertionError("CUDA initialized")):
+        plan = plan_video(spec)
+        assert plan.stream_qkv and plan.persistent_weight_reader
+        assert plan.host_weight_slots == 3 and plan.resident_max_heads == 28
+        assert plan.scheduling_policy == "greedy" and plan.resident_vram_blocks == 0
+        sampling = next(row for row in plan.envelopes if row.phase == "sampling")
+        assert plan.resident_attention_bytes == sampling.device_bytes
+        monkeypatch.setenv("INFEREAM_SM89_R1", "invalid")
+        monkeypatch.setenv("INFEREAM_SM89_R3", "0")
+        assert plan_video(spec) == plan
+        for changed in (
+            replace(plan, stream_qkv=False),
+            replace(plan, host_weight_slots=2),
+        ):
+            with pytest.raises(InvalidRequest, match="plan changed"):
+                execute_video(changed)
+        cached = plan_video(replace(spec, device_bytes=4 << 30))
+        assert cached.stream_qkv and cached.resident_vram_blocks == 3
+        assert cached.scheduling_policy == "greedy" and not cached.resident_host_blocks
+        for modified in (
+            replace(spec, device_bytes=sampling.device_bytes - 1),
+            replace(spec, max_bytes=plan.sampling_bytes - 1),
+            replace(spec, attention_mode="stream_kv"),
+            replace(spec, host_weight_slots=1),
+        ):
+            fallback = plan_video(modified)
+            assert not fallback.stream_qkv and not fallback.persistent_weight_reader
+            assert fallback.host_weight_slots == modified.host_weight_slots
+            assert fallback.resident_attention_bytes == 0

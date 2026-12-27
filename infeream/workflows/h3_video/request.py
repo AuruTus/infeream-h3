@@ -1,10 +1,12 @@
 """H3 video orchestration for a caller-owned codec or stock VAE checkpoint."""
 
-from contextlib import nullcontext
+from collections.abc import Generator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from importlib.util import find_spec
 from math import prod
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Literal
@@ -25,7 +27,11 @@ from infeream.adapters.h3.video_geometry import (
 )
 from infeream.adapters.lora import inspect_video_loras
 from infeream.module.codecs.visual import VideoCodec, VideoCodecConfig
-from infeream.planning.loop import pinned_allocation_bytes
+from infeream.module.denoisers.video_stream_block import (
+    MAX_RESIDENT_HEADS,
+    plan_resident_group,
+)
+from infeream.planning.loop import ResourceEnvelope, pinned_allocation_bytes
 from infeream.planning.resources import (
     AdmissionDecision,
     AttentionBackendKind,
@@ -51,10 +57,12 @@ from infeream.workflows.h3_video.block import cached_conditioning_specs
 from infeream.workflows.h3_video.codec import (
     decode_video_latents,
     decode_video_latents_streamed,
+    is_video_frame,
     load_video_vae_decoder,
     save_video_frames,
     save_video_gif,
     streamed_video_vae_bytes,
+    validate_gif_destination,
 )
 from infeream.workflows.h3_video.conditioning import (
     VideoPrompt,
@@ -63,6 +71,7 @@ from infeream.workflows.h3_video.conditioning import (
     encode_reference_video,
     keyframe_bytes,
     prepare_prompt,
+    prompt_assets,
     reference_video_plan,
     release_cuda_cache,
 )
@@ -84,6 +93,9 @@ from infeream.workflows.h3_video.token_merge import (
 )
 from infeream.workflows.stage_metrics import StageRecorder
 
+# Upper bound for automatic resident attention, independent of allocator enforcement.
+_RESIDENT_CEILING = 4 << 30
+_QKV_HOST_SLOTS = 3
 _VAE_DTYPES = {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}
 
 
@@ -156,6 +168,93 @@ class VideoRequestSpec:
         return self.audio_vae_checkpoint
 
 
+class VideoPublicationError(Exception):
+    """A destination check or an artifact writer failed."""
+
+
+@contextmanager
+def _publishing() -> Generator[None]:
+    try:
+        yield
+    except (MemoryError, torch.OutOfMemoryError):
+        raise
+    except Exception as exc:
+        # PIL, wave and the MP4 backends use different encoder exception types.
+        raise VideoPublicationError(str(exc)) from exc
+
+
+def _validate_destinations(spec: VideoRequestSpec) -> None:
+    """Reserve the numbered frame sequence and reject path and inode aliases."""
+    pack = spec.text_encoder_pack
+    assets = (
+        spec.checkpoint,
+        spec.vae_checkpoint,
+        spec.audio_vae_checkpoint,
+        spec.keyframe,
+        spec.last_keyframe,
+        *spec.reference_images,
+        *spec.reference_videos,
+        *(path for path, _ in spec.loras),
+        *(prompt_assets(pack) if pack is not None else ()),
+    )
+
+    def resolve(path: Path) -> Path:
+        try:
+            return path.resolve()
+        except RuntimeError as exc:
+            raise ValueError(f"Cannot resolve video path: {path}") from exc
+
+    directory = resolve(spec.output_dir)
+    paths: set[Path] = set()
+    files: set[tuple[int, int]] = set()
+
+    def register(path: Path, *, output: str | None = None) -> None:
+        resolved = resolve(path)
+        if (
+            resolved == directory
+            or (resolved.parent == directory and is_video_frame(resolved))
+            or (output and (resolved in paths or path.is_symlink()))
+        ):
+            raise ValueError(
+                f"Video destinations must be distinct from other files: {path}"
+            )
+        paths.add(resolved)
+        try:
+            info = resolved.stat()
+        except FileNotFoundError:
+            return
+        if output and not S_ISREG(info.st_mode):
+            raise ValueError(f"Unsafe {output} destination: {path}")
+        identity = info.st_dev, info.st_ino
+        if output and identity in files:
+            raise ValueError(
+                f"Video destinations must be distinct from other files: {path}"
+            )
+        files.add(identity)
+
+    for asset in assets:
+        if asset is not None:
+            register(asset)
+    try:
+        for dest, kind in (
+            (spec.preview_gif, "GIF"),
+            (spec.output_wav, "WAV"),
+            (spec.output_mp4, "MP4"),
+        ):
+            if dest is not None:
+                register(dest, output=kind)
+        for frame in directory.glob("frame_*.png"):
+            if not is_video_frame(frame):
+                continue
+            info = frame.lstat()
+            if not S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) in files:
+                raise ValueError(f"Unsafe video frame destination: {frame}")
+        if spec.preview_gif is not None:
+            validate_gif_destination(spec.preview_gif)
+    except OSError as exc:
+        raise VideoPublicationError(str(exc)) from exc
+
+
 @dataclass(frozen=True)
 class VideoBudget:
     """Estimated live tensor limit, in bytes. No native allocator enforcement."""
@@ -205,6 +304,8 @@ class VideoAdmissionEstimate:
     resident_max_heads: int | None = None
     scheduling_policy: Literal["greedy"] = "greedy"
     schedule_model_version: str | None = None
+    host_weight_slots: int = _HOST_SLOTS
+    stream_qkv: bool = False
 
     @property
     def peak_bytes(self) -> int:
@@ -386,6 +487,62 @@ def plan_video_residency(
         pinned_host_blocks=pinned_host,
         pageable_host_blocks=pageable_host,
     )
+
+
+def _streamed_qkv_peak(
+    checkpoint: VideoCheckpointIndex,
+    budget: VideoBudget,
+    base: ResourceEnvelope,
+    *,
+    tile: int,
+    tokens: int,
+    retained_device: int,
+    sampling: int,
+    table: int,
+) -> int | None:
+    """Require the full resident width and an unchanged rounded host allocation."""
+    if (
+        not checkpoint.native
+        or checkpoint.dtype != torch.bfloat16
+        or checkpoint.ring_dtype != torch.int8
+        or checkpoint.head_dim != 128
+        or checkpoint.inner != 2 * MAX_RESIDENT_HEADS * checkpoint.head_dim
+        or any(
+            checkpoint.matrices[name]["qkv"].nbytes != _QKV_HOST_SLOTS * tile
+            or any(
+                matrix.dtype != torch.int8 or not matrix.convrot_groupsize
+                for matrix in checkpoint.matrices[name].values()
+            )
+            for name in checkpoint.block_names
+        )
+        or pinned_allocation_bytes(_QKV_HOST_SLOTS * tile)
+        != pinned_allocation_bytes(_HOST_SLOTS * tile)
+    ):
+        return None
+    # The input hidden is retained. Its private residual, block gains and the
+    # assembled INT8 projection exist when the runtime queries live allocations.
+    residual = tokens * checkpoint.hidden * checkpoint.dtype.itemsize
+    gains = 2 * (checkpoint.hidden + checkpoint.head_dim) * checkpoint.dtype.itemsize
+    live = retained_device + residual + gains + _QKV_HOST_SLOTS * tile
+    # The CPU banks and device peak of the staged retry must still fit.
+    width, scratch = plan_resident_group(
+        tokens,
+        checkpoint.hidden,
+        checkpoint.inner,
+        checkpoint.head_dim,
+        _RESIDENT_CEILING - live - table,
+    )
+    peak = max(base.device_bytes, live + scratch) + table
+    if (
+        width == MAX_RESIDENT_HEADS
+        and peak <= _RESIDENT_CEILING
+        and sampling + tile + (peak - base.device_bytes) <= budget.max_bytes
+        and (budget.device_bytes is None or peak <= budget.device_bytes)
+        and (budget.pinned_bytes is None or base.pinned_bytes <= budget.pinned_bytes)
+        and (budget.host_bytes is None or base.host_bytes <= budget.host_bytes)
+    ):
+        return peak
+    return None
 
 
 def estimate_video_request(
@@ -804,16 +961,80 @@ def estimate_video_request(
         for row in PhasePlan(phases, tuple(spans)).envelopes
         if row.phase == "sampling"
     )
-    residency = plan_video_residency(
-        checkpoint,
-        base.device_bytes,
-        base.host_bytes,
-        budget,
-        steps=steps,
-        device=device,
-        base_sampling_pinned=base.pinned_bytes,
-        base_sampling_logical=sampling,
-    )
+    # Only the qualified cache layouts use split QKV. Keep greedy placement
+    # for both the candidate and the original staged retry.
+    residency = None
+    if (
+        cuda
+        and sparse_stream
+        and attention_policy.kv_dtype == "bf16"
+        and host_weight_slots == _HOST_SLOTS
+        and not inputs.keyframes
+        and not inputs.references
+        and not loras
+        and not teacache_policy.threshold
+        and not token_merge_policy.ratio
+        and not attention_policy.dense_sigma
+        and not attention_policy.dense_boundary_blocks
+    ):
+        # Three axes of 16 frequencies, four copies per fused row.
+        table = tokens * 48 * 4 * size
+        peak = _streamed_qkv_peak(
+            checkpoint,
+            budget,
+            base,
+            tile=tile,
+            tokens=tokens,
+            retained_device=retained_weights + activations,
+            sampling=sampling,
+            table=table,
+        )
+        if peak is not None:
+            expansion = peak - base.device_bytes - table
+            logical = sampling + tile + table + expansion
+            candidate = plan_video_residency(
+                checkpoint,
+                peak,
+                base.host_bytes,
+                budget,
+                steps=steps,
+                device=device,
+                device_cache_limit=_RESIDENT_CEILING - peak,
+                base_sampling_pinned=base.pinned_bytes,
+                base_sampling_logical=logical,
+            )
+            if candidate.vram_blocks in (0, 3) and not candidate.host_blocks:
+                residency = candidate
+                host_weight_slots = _QKV_HOST_SLOTS
+                sampling = logical
+                add(
+                    "fused rotation table",
+                    Pool.DEVICE,
+                    table,
+                    "activations",
+                    "sampling",
+                )
+                if expansion:
+                    add(
+                        "resident attention headroom",
+                        Pool.DEVICE,
+                        expansion,
+                        "workspace",
+                        "sampling",
+                    )
+
+    stream_qkv = residency is not None
+    if residency is None:
+        residency = plan_video_residency(
+            checkpoint,
+            base.device_bytes,
+            base.host_bytes,
+            budget,
+            steps=steps,
+            device=device,
+            base_sampling_pinned=base.pinned_bytes,
+            base_sampling_logical=sampling,
+        )
     vram = residency.vram_blocks
     host = residency.host_blocks
     pinned_host = residency.pinned_host_blocks
@@ -879,11 +1100,19 @@ def estimate_video_request(
         host,
         pinned_host,
         pageable_host,
+        persistent_weight_reader=stream_qkv,
+        host_weight_slots=host_weight_slots,
+        stream_qkv=stream_qkv,
+        resident_max_heads=MAX_RESIDENT_HEADS if stream_qkv else None,
     )
     if estimate.peak_bytes > budget.max_bytes:
         raise MemoryError(
             f"Video budget {budget.max_bytes} bytes exceeded: conditioning={conditioning_bytes}, sampling={sampling}, decode={decode}"
         )
+    if stream_qkv:
+        # Include cached weights in the limit and retain the staged fallback.
+        envelope = next(row for row in admission.envelopes if row.phase == "sampling")
+        estimate = replace(estimate, resident_attention_bytes=envelope.device_bytes)
     return estimate
 
 
@@ -893,14 +1122,17 @@ def _export_media(
     checkpoint = spec.audio_decoder
     if checkpoint is None:
         if spec.output_mp4 is not None:
-            save_video_mp4(spec.output_dir, spec.output_mp4, frame_count=spec.frames)
+            with _publishing():
+                save_video_mp4(
+                    spec.output_dir, spec.output_mp4, frame_count=spec.frames
+                )
         return None
     decoder = load_audio_vae_decoder(checkpoint)
     recorder.finish("audio_vae_load")
     waveform = decode_audio_latents(decoder, latents)
     del decoder
     recorder.finish("audio_vae_decode")
-    with TemporaryDirectory(dir=spec.output_dir) as temp:
+    with _publishing(), TemporaryDirectory(dir=spec.output_dir) as temp:
         wav = spec.output_wav or Path(temp) / "audio.wav"
         digest = save_audio_wav(waveform, wav)
         recorder.finish("wav_save")
@@ -976,13 +1208,16 @@ def run_video_request(
             attention_policy=spec.attention_policy,
             teacache_policy=spec.teacache_policy,
             token_merge_policy=spec.token_merge_policy,
-            host_weight_slots=spec.host_weight_slots,
+            host_weight_slots=estimate.host_weight_slots,
             device=spec.device,
             residency=VideoResidencyPlan(
                 estimate.resident_vram_blocks,
                 estimate.resident_host_blocks,
+                resident_attention_bytes=estimate.resident_attention_bytes,
                 pinned_host_blocks=estimate.resident_pinned_host_blocks,
                 pageable_host_blocks=estimate.resident_pageable_host_blocks,
+                resident_max_heads=estimate.resident_max_heads,
+                stream_qkv=estimate.stream_qkv,
             ),
         )
     sampled = perf_counter()
@@ -1017,9 +1252,11 @@ def run_video_request(
     audio_rms = latents.audio.float().square().mean().sqrt()
     if not torch.isfinite(audio_rms):
         raise ValueError("Non-finite audio latents")
-    hashes = save_video_frames(rgb, spec.output_dir)
-    if spec.preview_gif is not None:
-        save_video_gif(rgb, spec.preview_gif)
+    _validate_destinations(spec)
+    with _publishing():
+        hashes = save_video_frames(rgb, spec.output_dir)
+        if spec.preview_gif is not None:
+            save_video_gif(rgb, spec.preview_gif)
     del rgb
     published = perf_counter()
     recorder.finish("frame_publication")
@@ -1144,6 +1381,7 @@ def prepare_synthetic_video(
 ) -> SyntheticVideo:
     """Admit with shape-only inputs before allocating noise or opening CUDA."""
     g = resolve_video_geometry(spec.width, spec.height, spec.frames)
+    _validate_destinations(spec)
     if audio_tokens is not None and audio_tokens != 2 * g.audio_t:
         raise ValueError(
             f"Expected {2 * g.audio_t} packed stereo audio tokens for {g.frames} frames"

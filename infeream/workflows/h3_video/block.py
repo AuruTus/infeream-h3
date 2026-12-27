@@ -15,8 +15,11 @@ from infeream.module.denoisers.video_stream_block import (
     AttentionFn,
     Phase,
     RefinerCondition,
+    ResidentAttention,
     TileConsumer,
     VideoCondition,
+    VideoRotationTable,
+    _FusedRope,
     chunked_video_block,
     streamed_video_block,
 )
@@ -36,6 +39,7 @@ from infeream.runtime.streaming.ring import (
     _chunk_linear,
     _supports_scaled_mm,
     chunked_swiglu_ffn,
+    clear_borrowed_frames,
     dequantize_fp8_weight,
 )
 
@@ -101,14 +105,32 @@ def _projection(
     return weight
 
 
+def _native_rotation() -> _FusedRope | None:
+    try:
+        from comfy_kitchen import rms_rope_split_half_
+    except ImportError:
+        return None
+    return rms_rope_split_half_
+
+
+def prepare_rotation_table(cos: Tensor, sin: Tensor) -> VideoRotationTable | None:
+    """Pack only when the optional native backend can consume the table."""
+    if not cos.is_cuda or _native_rotation() is None:
+        return None
+    try:
+        return VideoRotationTable(cos, sin)
+    except torch.OutOfMemoryError as error:
+        # Packing is optional. Retry the original small spans on demand.
+        clear_borrowed_frames(error)
+        return None
+
+
 def _bind_rotation(condition: VideoCondition) -> VideoCondition:
     """Keep the optional native backend outside the tensor-only block."""
     if condition.native and condition.cos.is_cuda and condition.fused_rope is None:
-        try:
-            from comfy_kitchen import rms_rope_split_half_
-        except ImportError:
-            return condition
-        return replace(condition, fused_rope=rms_rope_split_half_)
+        fused = _native_rotation()
+        if fused is not None:
+            return replace(condition, fused_rope=fused)
     return condition
 
 
@@ -251,6 +273,7 @@ def run_video_block(
     matrices: Mapping[str, VideoProjectionRange] | None = None,
     next_matrices: Mapping[str, VideoProjectionRange] | None = None,
     direct_capture: bool = False,
+    release_qkv: bool = False,
     scales: Mapping[str, Tensor] | None = None,
     convrot: Mapping[str, int] | None = None,
     ffn_chunk: int = 256,
@@ -276,7 +299,31 @@ def run_video_block(
         ):
             host = {name: capture.matrix(name) for name in widths}
 
+        # Only the split INT8 path already assembles a full QKV matrix.
+        # Fill exactly that storage here, then pass it as one owned matrix.
+        # Other paths retain the normal callback lifetime, including O.
+        separate = (
+            release_qkv
+            and isinstance(condition, VideoCondition)
+            and condition.native
+            and hidden.dtype == torch.bfloat16
+            and resident_bytes > 0
+            and isinstance(chunked_attention, ResidentAttention)
+            and matrices is not None
+            and matrices["qkv"].dtype == torch.int8
+            and matrices["qkv"].nbytes > ring.plan.tile_bytes
+            and not loras
+        )
+        assembled: Tensor | None = None
+
+        def attend() -> None:
+            nonlocal assembled
+            assert assembled is not None
+            weight, assembled = assembled, None
+            consume("qkv", 0, weight)
+
         def project(tile: WeightTileSpec, weight: Tensor) -> None:
+            nonlocal assembled
             if capture is not None and host is None:
                 # Blocking for pageable host destinations. Device copies precede
                 # the ring's last-use event on this same compute stream.
@@ -290,6 +337,11 @@ def run_video_block(
                 hidden.dtype,
                 chunked=chunked_attention is not None,
             )
+            if separate and tile.matrix == "qkv":
+                if assembled is None:
+                    assembled = weight.new_empty((3 * widths["o"], widths["qkv"]))
+                assembled.narrow(0, tile.row_start, tile.rows).copy_(weight)
+                return
             consume(tile.matrix, tile.row_start, weight)
 
         if matrices is None:
@@ -298,7 +350,7 @@ def run_video_block(
             sources = {
                 key: (value.offset, value.dtype) for key, value in matrices.items()
             }
-            if next_matrices is None and host is None:
+            if next_matrices is None and host is None and not separate:
                 ring.run(fd, project, base=base, mark=mark, matrices=sources)
             else:
                 upcoming = (
@@ -317,6 +369,7 @@ def run_video_block(
                     matrices=sources,
                     next_matrices=upcoming,
                     host_capture=host,
+                    after_qkv=attend if separate else None,
                 )
 
     if scales or loras:

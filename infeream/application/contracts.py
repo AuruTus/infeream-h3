@@ -393,8 +393,9 @@ class VideoPhaseEnvelope:
 class VideoPlan:
     """Logical host plus device estimate, excluding allocator and backend overhead.
 
-    Revalidation checks the greedy cache placement and memory budgets.
-    The streaming diagnostics retain their existing fields for report readers.
+    Revalidation checks the greedy cache placement, budgets and streaming plan.
+    stream_qkv requests a persistent host ring, owned QKV before attention
+    and request-local rotation packing. Sampler stats report actual dispatch.
     """
 
     request: VideoRequest
@@ -418,6 +419,8 @@ class VideoPlan:
     resident_max_heads: int | None = None
     scheduling_policy: Literal["greedy"] = "greedy"
     schedule_model_version: str | None = None
+    host_weight_slots: int = 2
+    stream_qkv: bool = False
 
     @property
     def peak_bytes(self) -> int:

@@ -73,7 +73,7 @@ Connect VIDEO to Save Video or Get Video Components. The file-backed output keep
 
 ## Optional Runtime Settings
 
-Connect **Infeream H3 Runtime Settings** to `runtime_settings` to override default memory budgets in MiB. Zero and `auto` keep the installed defaults. GGUF uses only the device ceiling. Pruned images use dense streaming slots, pinned and host budgets and attention mode. Video converts the three budgets to bytes and uses the selected number of host weight slots. Selecting one slot reduces staging needs. Sparse attention can change results. The planner decides whether a combination is supported.
+Connect **Infeream H3 Runtime Settings** to `runtime_settings` to override default memory budgets in MiB. Zero and `auto` keep the installed defaults. GGUF uses only the device ceiling. Pruned images use dense streaming slots, pinned and host budgets and attention mode. Video converts the three budgets to bytes and passes the selected host slot count to the CLI. With two slots selected, eligible requests can use three within the same rounded pinned allocation. Selecting one slot reduces staging needs. Sparse attention can change results. The planner decides whether a combination is supported.
 
 ## Distribution
 

@@ -8,8 +8,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 import torch
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 
+from infeream.adapters.h3.assets import InvalidImageCheckpoint
 from infeream.module.denoisers.image import ImageConfig
 from infeream.quant.int8 import VALID_CONVROT_GROUPSIZES
 
@@ -128,6 +129,15 @@ def _parse_comfy_quant(name: str, data: bytes, columns: int) -> int:
 
 def inspect_image_checkpoint(path: Path) -> PrunedImageIndex:
     """Check full tensor coverage, per-name shapes, dtype and quantization metadata."""
+    try:
+        return _inspect_image_checkpoint(path)
+    except (SafetensorError, KeyError, TypeError, RecursionError, ValueError) as exc:
+        raise InvalidImageCheckpoint(
+            f"Invalid H3 Image checkpoint {path}: {exc}"
+        ) from exc
+
+
+def _inspect_image_checkpoint(path: Path) -> PrunedImageIndex:
     with safe_open(path, framework="pt", device="cpu", backend="pread") as source:
 
         def shape(name: str) -> tuple[int, ...]:
@@ -141,9 +151,19 @@ def inspect_image_checkpoint(path: Path) -> PrunedImageIndex:
         _, patch = shape("video_patch_proj.weight")
         _, text = shape("condition_proj.weight")
         (freq,) = shape("rope.inv_freq")
-        meta = json.loads((source.metadata() or {})["config"])["transformer"]
-        sigmas = tuple(meta["pdd_sigmas"])
+        config = json.loads((source.metadata() or {})["config"])
+        if not isinstance(config, dict) or not isinstance(config["transformer"], dict):
+            raise TypeError("Expected config.transformer to be a JSON object")
+        meta = config["transformer"]
         heads = meta["pdd_steps"]
+        schedule = meta["pdd_sigmas"]
+        if (
+            type(heads) is not int
+            or not isinstance(schedule, list)
+            or any(type(value) not in (float, int) for value in schedule)
+        ):
+            raise TypeError("Expected integer pdd_steps and a numeric pdd_sigmas array")
+        sigmas = tuple(schedule)
         nblocks = len({k.split(".")[1] for k in names if k.startswith("blocks.")})
         refiners = len(
             {k.split(".")[2] for k in names if k.startswith("token_refiner.blocks.")}

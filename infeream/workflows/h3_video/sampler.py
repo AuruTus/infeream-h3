@@ -41,6 +41,7 @@ from infeream.module.denoisers.image_pruned import interpolate_adaln_curve
 from infeream.module.denoisers.video_stream_block import (
     AttentionFn,
     RefinerCondition,
+    ResidentAttention,
     VideoCondition,
 )
 from infeream.runtime.streaming.ring import (
@@ -54,6 +55,7 @@ from infeream.workflows.h3_video.block import (
     BlockLoras,
     CachedBlockWeights,
     cached_conditioning_specs,
+    prepare_rotation_table,
     run_cached_video_block,
     run_video_block,
 )
@@ -118,8 +120,11 @@ class VideoResidencyPlan:
 
     vram_blocks: int = 0
     host_blocks: int = 0
+    resident_attention_bytes: int = 0
     pinned_host_blocks: int = 0
     pageable_host_blocks: int = 0
+    resident_max_heads: int | None = None
+    stream_qkv: bool = False
 
     def __post_init__(self) -> None:
         if any(
@@ -127,11 +132,16 @@ class VideoResidencyPlan:
             for n in (
                 self.vram_blocks,
                 self.host_blocks,
+                self.resident_attention_bytes,
                 self.pinned_host_blocks,
                 self.pageable_host_blocks,
             )
         ):
-            raise ValueError("Expected nonnegative integer residency counts")
+            raise ValueError("Expected nonnegative integer residency counts and bytes")
+        if self.resident_max_heads is not None and (
+            type(self.resident_max_heads) is not int or self.resident_max_heads < 1
+        ):
+            raise ValueError("resident_max_heads must be a positive integer or None")
         if (
             self.host_blocks
             and self.pinned_host_blocks == 0
@@ -185,6 +195,8 @@ class VideoSamplerStats:
     can overlap the next step or CPU readback. Refiner time covers fixed
     conditioning, including text and any keyframe/reference projections.
     Ring cache counters count main block visits, excluding text refiners.
+    host_weight_slots is the allocated count after any pin fallback.
+    resident_widths excludes staged retries. qkv_releases excludes cache hits.
     """
 
     block_visits: list[tuple[int, str]] = field(default_factory=list)
@@ -201,6 +213,10 @@ class VideoSamplerStats:
     host_pin_fallbacks: int = 0
     pinned_host_blocks_allocated: int = 0
     pageable_host_blocks_allocated: int = 0
+    resident_widths: list[int] = field(default_factory=list)
+    host_weight_slots: int = 0
+    qkv_releases: int = 0
+    rotation_table_builds: int = 0
 
 
 @dataclass
@@ -276,6 +292,8 @@ class _TeaCache:
 class _BlockOptions(TypedDict, total=False):
     attention_fn: AttentionFn | None
     chunked_attention: AttentionFn
+    resident_bytes: int
+    resident_max_heads: int | None
     loras: BlockLoras
 
 
@@ -507,7 +525,7 @@ def sample_video(
     input latent dtype. Strided inputs are accepted and never mutated.
 
     The sampler owns the checkpoint descriptor and ring. The existing ring
-    owns tile buffers.
+    owns tile buffers. Persistent readers fence reuse by event and drain on close.
     Adaptive windows use device snapshots on the block stream. kv_correction=None
     merges full states, False/True compress only KV without/with log multiplicity.
     host_weight_slots defaults to two for double buffering; one is supported
@@ -544,6 +562,7 @@ def sample_video(
             host_weight_slots,
             adaptive=adaptive,
             kv_correction=kv_correction,
+            persistent=residency.stream_qkv,
         )
 
 
@@ -562,6 +581,8 @@ def _sample_video(
     host_weight_slots: int = _HOST_SLOTS,
     adaptive: AdaptiveSchedule | None = None,
     kv_correction: bool | None = None,
+    *,
+    persistent: bool,
 ) -> VideoLatents:
     schedule = tuple(sigmas)
     if adaptive is not None:
@@ -620,6 +641,14 @@ def _sample_video(
         grid=grid,
         prefix_tokens=prefix_tokens,
     )
+    if (
+        stats is not None
+        and residency.resident_attention_bytes
+        and isinstance(chunked_attention, ResidentAttention)
+    ):
+        chunked_attention = replace(
+            chunked_attention, completed=stats.resident_widths.append
+        )
     exact_stream = (
         build_video_chunked_attention_fn(
             replace(attention_policy, mode="stream_kv"), device=device
@@ -772,6 +801,10 @@ def _sample_video(
                     num_blocks=checkpoint.num_layers,
                 )
                 if chunked_attention is not None:
+                    if residency.resident_attention_bytes and idx is not None:
+                        options["resident_bytes"] = residency.resident_attention_bytes
+                        if residency.resident_max_heads is not None:
+                            options["resident_max_heads"] = residency.resident_max_heads
                     options["chunked_attention"] = (
                         exact_stream
                         if exact and exact_stream is not None
@@ -923,6 +956,7 @@ def _sample_video(
                         active_cos,
                         active_sin,
                         native=checkpoint.native,
+                        rotation_table=rotation_table,
                     )
                     # Only block zero's small conditioning is needed to decide.
                     # Break before acquiring any main projection tiles.
@@ -1049,6 +1083,13 @@ def _sample_video(
                             ring,
                             fd,
                             matrices=checkpoint.matrices[block],
+                            next_matrices=(
+                                checkpoint.matrices[checkpoint.block_names[idx + 1]]
+                                if persistent and idx + 1 < checkpoint.num_layers
+                                else None
+                            ),
+                            direct_capture=persistent,
+                            release_qkv=stream_qkv,
                             scales=scales,
                             convrot=entry.convrot if entry else rotations(block),
                             capture=entry,
@@ -1154,10 +1195,24 @@ def _sample_video(
                 plan,
                 device=device,
                 host_slots=host_weight_slots,
+                fallback_host_slots=_HOST_SLOTS
+                if residency.stream_qkv and host_weight_slots > _HOST_SLOTS
+                else None,
                 device_slots=_DEVICE_SLOTS,
+                persistent=persistent,
                 profiler=stats.ring_profile if stats is not None else None,
             )
             with _closing(cache.clear), _closing(ring.close):
+                fallback = ring.host.slots != host_weight_slots
+                stream_qkv = residency.stream_qkv and not fallback
+                # Immutable for this request. A merge creates new position tensors.
+                rotation_table = (
+                    prepare_rotation_table(cos, sin) if stream_qkv else None
+                )
+                if stats is not None:
+                    stats.host_weight_slots = ring.host.slots
+                    stats.host_pin_fallbacks += int(fallback)
+                    stats.rotation_table_builds += int(rotation_table is not None)
                 adapters = load_video_loras(
                     loras, checkpoint, device=device, dtype=dtype
                 )
@@ -1167,6 +1222,8 @@ def _sample_video(
                     if stats is not None:
                         stats.refiner_seconds += perf_counter() - refiner_start
                     state = loop.run(state, denoise)
+                    if stats is not None and residency.stream_qkv:
+                        stats.qkv_releases += ring.qkv_releases
                     if checkpoint.native:
                         state = VideoLatents(
                             state.video, FlowClock.at(schedule[-1]).unpack(state.audio)

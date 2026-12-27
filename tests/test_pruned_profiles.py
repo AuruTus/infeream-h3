@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -219,3 +220,27 @@ def test_direct_adapters_and_streaming(denoiser, tmp_path, capsys):
         with pytest.raises(SystemExit) as rejected:
             cli.main(["plan", *args[:9], *flags])
         assert rejected.value.code == 2
+
+
+def test_invalid_pruned_checkpoint_retains_parser_cause(
+    denoiser: str, tmp_path: Path
+) -> None:
+    from safetensors import SafetensorError
+
+    from infeream.workflows.h3_image.bf16_request import resolve_image_dit_path
+
+    path = resolve_image_dit_path(tmp_path, denoiser=denoiser)
+    path.parent.mkdir()
+    path.write_bytes(b"bad container")
+    spec = api.RequestSpec(
+        tmp_path,
+        "clouds",
+        tmp_path / "out.png",
+        denoiser=denoiser,
+        loras=((tmp_path / "adapter", 1.0),),
+    )
+    with pytest.raises(
+        api.InvalidRequest, match="Invalid H3 Image checkpoint"
+    ) as error:
+        api.plan(spec, *api.product_profile(spec))
+    assert isinstance(error.value.__cause__, SafetensorError)
