@@ -34,6 +34,12 @@ def load_config(path: Path) -> tuple[RequestSpec, ExecutionPolicy, ResourceBudge
         for k in ("pack", "output", "reference_image", "diagnostics"):
             if k in request:
                 request[k] = path.absolute().parent / request[k]
+        if "references" in request:
+            if not isinstance(request["references"], list):
+                raise ValueError("Expected an array of reference paths")
+            request["references"] = tuple(
+                path.absolute().parent / item for item in request["references"]
+            )
         policy = table("policy", ExecutionPolicy)
         if "calibration_reports" in policy:
             reports = policy["calibration_reports"]

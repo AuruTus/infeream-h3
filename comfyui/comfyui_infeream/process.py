@@ -4,10 +4,26 @@ import json
 import os
 import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
 from comfyui_infeream.config import RuntimeConfig
+
+
+def check_interrupt() -> None:
+    # Use the host's own cancellation flag without initializing ComfyUI in tests.
+    host = sys.modules.get("comfy.model_management")
+    if host is not None:
+        host.throw_exception_if_processing_interrupted()
+
+
+def _stop_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def invoke(
@@ -31,12 +47,26 @@ def invoke(
         errors="replace",
     ) as child:
         try:
-            stdout, stderr = child.communicate(timeout=config.timeout)
+            deadline = time.monotonic() + config.timeout if config.timeout else None
+            while True:
+                if arguments[0] != "capabilities":
+                    check_interrupt()
+                wait = (
+                    0.25 if deadline is None else min(0.25, deadline - time.monotonic())
+                )
+                try:
+                    stdout, stderr = child.communicate(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise
+                    # A crashed parent can leave workers holding the pipes open.
+                    if child.poll() is not None:
+                        _stop_group(child.pid)
+                        stdout, stderr = child.communicate()
+                        break
         except BaseException as exc:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _stop_group(child.pid)
             child.communicate()
             if isinstance(exc, subprocess.TimeoutExpired):
                 raise TimeoutError(
@@ -44,6 +74,7 @@ def invoke(
                 ) from exc
             raise
     if child.returncode:
+        _stop_group(child.pid)
         detail = "\n".join(
             message.strip()[-4000:] for message in (stdout, stderr) if message.strip()
         )

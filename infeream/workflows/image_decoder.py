@@ -16,21 +16,31 @@ def load_image_decoder(
     device: Union[str, torch.device],
     *,
     preallocate_tiles: bool = False,
+    fp16_checkpoint: Path | None = None,
 ) -> ImageCodec:
-    """Use the Diffusers geometry and copy only decode weights from the native VAE."""
+    """Load native decode weights and preserve the FP32 decoder compute path.
+
+    An explicit official FP16 source supplies the same native keys and head
+    ordering. Its tensors convert during parameter copies. Host staging holds
+    a mapped source tensor and at most one tensor-sized reorder at a time.
+    """
     config = read_image_codec_config(image_directory)
     with torch.device(device):
         codec = ImageCodec(config, decode_only=True)
     codec.preallocate_decode_tiles = preallocate_tiles
     targets = dict(codec.named_parameters())
 
+    expected_dtype = torch.float16 if fp16_checkpoint is not None else torch.float32
+
     def copy(name: str, value: torch.Tensor) -> None:
         param = targets.pop(name)
-        if value.shape != param.shape or value.dtype != torch.float32:
+        if value.shape != param.shape or value.dtype != expected_dtype:
             raise ValueError(f"Incompatible native VAE parameter: {name}")
         param.copy_(value)
 
-    path = image_directory / "vae/diffusion_pytorch_model.safetensors"
+    path = (
+        fp16_checkpoint or image_directory / "vae/diffusion_pytorch_model.safetensors"
+    )
     with safe_open(path, framework="pt", device="cpu") as source:
         parameter_names = source.keys()
         for key in parameter_names:

@@ -4,18 +4,20 @@ import argparse
 import json
 from pathlib import Path
 
+from infeream.application.inspection import available_denoisers, inspect_pack
+
 
 def arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--json", action="store_true", help="Emit the machine-readable report"
     )
     parser.add_argument("--pack", type=Path, required=True)
-    parser.add_argument("--denoiser", choices=("q4", "q8"), default="q4")
+    parser.add_argument(
+        "--denoiser", choices=available_denoisers(include_pruned=True), default="q4"
+    )
 
 
 def command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    from infeream.application.inspection import inspect_pack
-
     report = {
         "pack": str(args.pack.resolve()),
         "denoiser": args.denoiser,

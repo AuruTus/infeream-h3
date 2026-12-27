@@ -22,3 +22,21 @@ def process_read_bytes() -> Optional[int]:
         if line.startswith("read_bytes:"):
             return int(line.split()[1])
     return None
+
+
+def process_io() -> dict[str, int]:
+    """Linux read counters. Missing counters remain absent."""
+    try:
+        rows = Path("/proc/self/io").read_text().splitlines()
+    except OSError:
+        return {}
+    return {
+        key: int(value)
+        for row in rows
+        for key, _, value in [row.partition(":")]
+        if key in ("rchar", "read_bytes")
+    }
+
+
+def read_delta(before: dict[str, int]) -> dict[str, int]:
+    return {k: v - before[k] for k, v in process_io().items() if k in before}

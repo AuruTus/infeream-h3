@@ -1,4 +1,4 @@
-"""Prepare and stream a single H3 Image reference through vision and Qwen."""
+"""Prepare and stream ordered H3 Image references through vision and Qwen."""
 
 import hashlib
 from collections.abc import Callable
@@ -69,10 +69,23 @@ def pack_image_patches(pixels: Tensor, config: VisionConfig) -> Tensor:
     )
 
 
-def prepare_edit_presentation(
-    tokenizer: Tokenizer, instruction: str, height: int, width: int, merge: int
-) -> EditPresentation:
-    """Build the single-reference marker sequence used by the stock MiniMax H3 Image conditioner."""
+@dataclass(frozen=True)
+class MultiEditPresentation:
+    lookup_ids: Tensor
+    token_ids: Tensor
+    image_starts: tuple[int, ...]
+    grids: tuple[tuple[int, int], ...]
+    vision_mask: Tensor
+    positions: Tensor
+
+
+def prepare_edit_presentations(
+    tokenizer: Tokenizer,
+    instruction: str,
+    grids: tuple[tuple[int, int], ...],
+    merge: int,
+) -> MultiEditPresentation:
+    """Expand each numbered marker using its own ordered (height, width) patch grid."""
     start, pad, end = "<|vision_start|>", "<|image_pad|>", "<|vision_end|>"
     if not instruction.strip() or any(
         marker in instruction for marker in (start, pad, end)
@@ -80,30 +93,96 @@ def prepare_edit_presentation(
         raise ValueError(
             "Supply one nonempty instruction without visual control tokens"
         )
-    lookup = tokenizer.encode(
-        "Picture 1: " + start + pad + end + instruction, add_special_tokens=False
-    ).ids
+    if (
+        not grids
+        or merge <= 0
+        or any(min(h, w) <= 0 or h % merge or w % merge for h, w in grids)
+    ):
+        raise ValueError("Invalid visual patch grid")
+    prefix = "".join(
+        f"Picture {i}: {start}{pad}{end}" for i in range(1, len(grids) + 1)
+    )
+    lookup = tokenizer.encode(prefix + instruction, add_special_tokens=False).ids
     markers = [tokenizer.token_to_id(marker) for marker in (start, pad, end)]
     pad_id = markers[1]
-    if pad_id is None or None in markers or lookup.count(pad_id) != 1:
-        raise ValueError("Tokenizer does not encode a unique image marker")
-    at = lookup.index(pad_id)
-    if (
-        lookup[at - 1 : at + 2] != markers
-        or min(width, height, merge) <= 0
-        or width % merge
-        or height % merge
-    ):
-        raise ValueError("Invalid visual marker layout or patch grid")
-    count = (height // merge) * (width // merge)
-    tokens = torch.tensor(
-        [lookup[:at] + [lookup[at]] * count + lookup[at + 1 :]], dtype=torch.int64
+    if pad_id is None or None in markers or lookup.count(pad_id) != len(grids):
+        raise ValueError("Tokenizer must encode one image marker per reference")
+    expanded: list[int] = []
+    starts: list[int] = []
+    cursor = 0
+    for h, w in grids:
+        at = lookup.index(pad_id, cursor)
+        if lookup[at - 1 : at + 2] != markers:
+            raise ValueError("Invalid visual marker layout")
+        expanded.extend(lookup[cursor:at])
+        starts.append(len(expanded))
+        expanded.extend([pad_id] * ((h // merge) * (w // merge)))
+        cursor = at + 1
+    expanded.extend(lookup[cursor:])
+    tokens = torch.tensor([expanded], dtype=torch.int64)
+    # Qwen rotates only pad rows as image patches. DiT also tags both delimiters.
+    positions = media_positions(
+        (tokens == pad_id).long(),
+        torch.tensor([[1, h, w] for h, w in grids]),
+        None,
+        merge,
     )
-    image = torch.zeros_like(tokens)
-    image[:, at : at + count] = 1
-    positions = media_positions(image, torch.tensor([[1, height, width]]), None, merge)
-    image[:, at - 1 : at + count + 1] = 1
-    return EditPresentation(torch.tensor([lookup]), tokens, at, image.bool(), positions)
+    mask = torch.isin(tokens, torch.tensor(markers))
+    return MultiEditPresentation(
+        torch.tensor([lookup]), tokens, tuple(starts), grids, mask, positions
+    )
+
+
+def prepare_edit_presentation(
+    tokenizer: Tokenizer, instruction: str, height: int, width: int, merge: int
+) -> EditPresentation:
+    """Preserve the Q4 single-image presentation interface."""
+    p = prepare_edit_presentations(tokenizer, instruction, ((height, width),), merge)
+    return EditPresentation(
+        p.lookup_ids, p.token_ids, p.image_starts[0], p.vision_mask, p.positions
+    )
+
+
+@torch.inference_mode()
+def prepare_ordered_visual_inputs(
+    encoder: Q4TextEncoder,
+    presentation: MultiEditPresentation,
+    pixels: tuple[Tensor, ...],
+    *,
+    vision: VisionConfig,
+    witness: Optional[Callable[[str, Tensor], None]] = None,
+) -> tuple[QwenVisualInputs, ...]:
+    """Stream one tower at a time, preserving the original VAE pixels and span order."""
+    if not pixels or len(pixels) != len(presentation.grids):
+        raise ValueError("Supply one RGB frame per presentation grid")
+    spans = []
+    for start, (height, width), frame in zip(
+        presentation.image_starts, presentation.grids, pixels, strict=True
+    ):
+        if frame.shape[-2:] != (height * vision.patch_size, width * vision.patch_size):
+            raise ValueError("Reference pixels disagree with the ordered vision grid")
+        normalized = frame.clamp(0, 1).mul_(2).sub_(1)
+        if witness:
+            witness("vision_pixels", normalized)
+            witness("token_ids_i32", presentation.lookup_ids.to(torch.int32))
+            positions = presentation.positions[:, 0].to(torch.int32)
+            witness(
+                "qwen_positions_i32",
+                torch.cat((positions, torch.zeros_like(positions[:1]))).flatten(),
+            )
+            witness("text_tags_i32", (~presentation.vision_mask).to(torch.int32))
+
+        patches = pack_image_patches(normalized, vision).to(
+            encoder.device, encoder.dtype
+        )
+        merged, deep = stream_vision(encoder.weights, vision, patches, height, width)
+        del patches, normalized
+        if witness:
+            witness("vision_merged", merged)
+            for i, value in enumerate(deep):
+                witness(f"deepstack_{i}", value)
+        spans.append(QwenVisualInputs(start, presentation.positions, merged, deep))
+    return tuple(spans)
 
 
 @torch.inference_mode()
@@ -116,38 +195,17 @@ def encode_edit_conditioning(
     vision: VisionConfig,
     witness: Optional[Callable[[str, Tensor], None]] = None,
 ) -> EditConditioning:
-    pixels = (
-        prepare_reference_pixels(
-            rgb, alignment=vision.patch_size * vision.spatial_merge_size
-        )
-        .clamp(0, 1)
-        .mul_(2)
-        .sub_(1)
+    pixels = prepare_reference_pixels(
+        rgb, alignment=vision.patch_size * vision.spatial_merge_size
     )
     height, width = (n // vision.patch_size for n in pixels.shape[-2:])
-    presentation = prepare_edit_presentation(
-        tokenizer, instruction, height, width, vision.spatial_merge_size
+    presentation = prepare_edit_presentations(
+        tokenizer, instruction, ((height, width),), vision.spatial_merge_size
     )
-    if witness:
-        witness("vision_pixels", pixels)
-        witness("token_ids_i32", presentation.lookup_ids.to(torch.int32))
-        positions = presentation.positions[:, 0].to(torch.int32)
-        witness(
-            "qwen_positions_i32",
-            torch.cat((positions, torch.zeros_like(positions[:1]))).flatten(),
-        )
-        witness("text_tags_i32", (~presentation.vision_mask).to(torch.int32))
-    patches = pack_image_patches(pixels, vision).to(encoder.device, encoder.dtype)
-    merged, deep = stream_vision(encoder.weights, vision, patches, height, width)
-    del patches
-    if witness:
-        witness("vision_merged", merged)
-        for i, value in enumerate(deep):
-            witness(f"deepstack_{i}", value)
-    visual = QwenVisualInputs(
-        presentation.image_start, presentation.positions, merged, deep
+    spans = prepare_ordered_visual_inputs(
+        encoder, presentation, (pixels,), vision=vision, witness=witness
     )
-    features = encoder(presentation.token_ids, depth=50, visual=visual)
+    features = encoder(presentation.token_ids, depth=50, visual=spans[0])
     if witness:
         witness("qwen50", features)
     return EditConditioning(features, presentation.token_ids, presentation.vision_mask)

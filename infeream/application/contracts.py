@@ -1,13 +1,16 @@
-"""Immutable request, execution and result contracts for one H3 image operation."""
+"""Immutable request, execution and result contracts for H3 image and video operations."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import TYPE_CHECKING, Literal, Optional, Union
 
 from infeream.workflows.h3_image.edit_policy import DECODERS as EDIT_ASSEMBLIES
 from infeream.workflows.h3_image.edit_policy import FC1Precision
 from infeream.workflows.h3_image.resource_geometry import GeometryEstimate
+
+if TYPE_CHECKING:
+    from infeream.workflows.h3_video.sampler import VideoSamplerStats
 
 DECODERS = EDIT_ASSEMBLIES
 
@@ -73,6 +76,8 @@ class RequestSpec:
     denoiser: str = "q4"
     reference_image: Optional[Path] = None
     diagnostics: Optional[Path] = None
+    references: tuple[Path, ...] = ()
+    loras: tuple[tuple[Path, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,22 @@ class ExecutionPolicy:
     calibration_reports: tuple[Path, ...] = ()
     reference_rgb_sha256: Optional[str] = None
     fc1_precision: FC1Precision = "fp32_highest"
+    attention_mode: Literal["dense", "stream_kv", "sparse_3d", "sparse_stream_kv"] = (
+        "dense"
+    )
+    attention_keep_ratio: float = 0.5
+    attention_q_block: int = 8192
+    attention_kv_block: int = 4096
+    attention_dense_sigma: float = 0.0
+    attention_dense_boundary_blocks: int = 0
+    attention_kv_dtype: Literal["bf16", "fp8"] = "bf16"
+    teacache_threshold: float = 0.0
+    teacache_start_step: int = 2
+    teacache_max_consecutive: int = 1
+    token_merge_ratio: float = 0.0
+    token_merge_start_step: int = 2
+    token_merge_boundary_blocks: int = 1
+    token_merge_motion_threshold: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -103,6 +124,7 @@ class ResourceBudget:
     pinned_budget_mib: Optional[int] = None
     gpu_margin_mib: int = 0
     pinned_margin_mib: int = 0
+    host_budget_mib: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +254,9 @@ class RunResult:
                 "device",
                 "decoder",
                 "execution",
+                "dit_backend",
+                "qwen_backend",
+                "attention_backend",
                 "unpack",
                 "chunk_mib",
                 "dit_dtype",
@@ -286,3 +311,141 @@ class RunEvidence:
     pack_stat_sha256: Optional[str]
     allocator_outcome: Optional[str]
     target_rgb_sha256: Optional[str]
+
+
+@dataclass(frozen=True)
+class VideoRequest:
+    """H3 video request with trained text conditioning and a stock VAE."""
+
+    checkpoint: Path
+    output_dir: Path
+    width: int = 32
+    height: int = 32
+    frames: int = 5
+    steps: int = 2
+    audio_tokens: int | None = None
+    text_tokens: int = 3
+    device: Literal["cpu", "cuda"] = "cpu"
+    dtype: Literal["float32", "bfloat16", "float16"] = "float32"
+    seed: int = 2026
+    max_bytes: int = 1 << 30
+    vae_checkpoint: Path | None = None
+    prompt: str | None = None
+    text_encoder_pack: Path | None = None
+    keyframe: Path | None = None
+    vae_device: Literal["cpu", "cuda"] = "cpu"
+    vae_dtype: Literal["fp32", "fp16", "bf16"] = "fp32"
+    preview_gif: Path | None = None
+    sigma_shift: float = 1.0
+    device_bytes: int | None = None
+    pinned_bytes: int | None = None
+    host_bytes: int | None = None
+    vae_streaming: bool = False
+    loras: tuple[tuple[Path, float], ...] = ()
+    audio_vae_checkpoint: Path | None = None
+    output_wav: Path | None = None
+    output_mp4: Path | None = None
+    attention_mode: Literal["dense", "stream_kv", "sparse_3d", "sparse_stream_kv"] = (
+        "dense"
+    )
+    attention_keep_ratio: float = 0.5
+    attention_q_block: int = 8192
+    attention_kv_block: int = 4096
+    attention_dense_sigma: float = 0.0
+    attention_dense_boundary_blocks: int = 0
+    attention_kv_dtype: Literal["bf16", "fp8"] = "bf16"
+    teacache_threshold: float = 0.0
+    teacache_start_step: int = 2
+    teacache_max_consecutive: int = 1
+    token_merge_ratio: float = 0.0
+    token_merge_start_step: int = 2
+    token_merge_boundary_blocks: int = 1
+    token_merge_motion_threshold: float = 0.0
+
+    last_keyframe: Path | None = None
+    reference_images: tuple[Path, ...] = ()
+    reference_videos: tuple[Path, ...] = ()
+    profile_ring: bool = False
+    precision: Literal["pruned-int8", "pruned-bf16"] | None = None
+    host_weight_slots: int = 2
+
+    def __post_init__(self) -> None:
+        # Upstream also supports synthetic text and a fixed decoder for tests.
+        if not isinstance(self.prompt, str) or not self.prompt.strip():
+            raise RequestError("H3 video requires a nonempty prompt")
+        if self.text_encoder_pack is None or self.vae_checkpoint is None:
+            raise RequestError(
+                "H3 video requires a text encoder pack and a video VAE checkpoint"
+            )
+
+
+@dataclass(frozen=True)
+class VideoPhaseEnvelope:
+    """Immutable per-phase byte envelope for a planned video request."""
+
+    phase: str
+    device_bytes: int
+    pinned_bytes: int
+    host_bytes: int
+
+
+@dataclass(frozen=True)
+class VideoPlan:
+    """Logical host plus device estimate, excluding allocator and backend overhead.
+
+    Revalidation checks the greedy cache placement, budgets and streaming plan.
+    stream_qkv requests a persistent host ring, owned QKV before attention
+    and request-local rotation packing. Sampler stats report actual dispatch.
+    """
+
+    request: VideoRequest
+    sigmas: tuple[float, ...]
+    audio_tokens: int
+    tokens: int
+    sampling_bytes: int
+    decode_bytes: int
+    conditioning_bytes: int = 0
+    envelopes: tuple[VideoPhaseEnvelope, ...] = ()
+    peak_phase: str | None = None
+    resident_vram_blocks: int = 0
+    resident_host_blocks: int = 0
+    planning_metrics: dict[str, int | float] = field(
+        default_factory=dict, compare=False
+    )
+    resident_pinned_host_blocks: int = 0
+    resident_pageable_host_blocks: int = 0
+    resident_attention_bytes: int = 0
+    persistent_weight_reader: bool = False
+    resident_max_heads: int | None = None
+    scheduling_policy: Literal["greedy"] = "greedy"
+    schedule_model_version: str | None = None
+    host_weight_slots: int = 2
+    stream_qkv: bool = False
+
+    @property
+    def peak_bytes(self) -> int:
+        return max(self.sampling_bytes, self.decode_bytes, self.conditioning_bytes)
+
+
+@dataclass(frozen=True)
+class VideoResult:
+    plan: VideoPlan
+    phase_seconds: dict[str, float]
+    block_visits: tuple[tuple[int, str], ...]
+    frame_sha256s: tuple[str, ...]
+    cuda_allocated_before: int | None
+    cuda_peak_allocated_bytes: int | None
+    cuda_allocated_after: int | None
+    audio_latent_shape: tuple[int, ...] = ()
+    audio_latent_rms: float | None = None
+    audio_wav_sha256: str | None = None
+    sampler_stats: "VideoSamplerStats | None" = None
+    stages: dict[str, dict[str, int | float]] = field(default_factory=dict)
+    cuda_peak_reserved_bytes: int | None = None
+    process_rss_high_water_bytes: int | None = None
+    process_storage_read_bytes: int | None = None
+    process_rchar: int | None = None
+
+    @property
+    def frame_count(self) -> int:
+        return len(self.frame_sha256s)

@@ -1,6 +1,6 @@
 """Product profiles and CPU capability assessment through the Application planner."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -31,6 +31,17 @@ def product_profile(
 ) -> tuple[ExecutionPolicy, ResourceBudget]:
     """Select the standard CLI profile for an exact or megapixel-resolved request."""
     validate_target_dimensions(request.width, request.height)
+    if request.denoiser in ("pruned-bf16", "pruned-int8"):
+        return ExecutionPolicy(
+            device=device,
+            decoder=decoder,
+            fc1_precision=fc1_precision,
+            dit_dtype="int8" if request.denoiser == "pruned-int8" else None,
+        ), ResourceBudget(
+            allocator_cap_mib=3584, pinned_budget_mib=24, host_budget_mib=7168
+        )
+    if len(request.references) == 1 and request.reference_image is None:
+        request = replace(request, reference_image=request.references[0], references=())
     small = (request.width, request.height) == (512, 512)
     edit = request.reference_image is not None
     policy = ExecutionPolicy(
@@ -125,10 +136,15 @@ def resolve_capability(
         if policy is not None and any((precision, decoder, device)):
             raise ValueError("Choose an explicit policy or product profile dimensions")
         if policy is None:
-            edit = request.reference_image is not None
-            if precision is not None and precision not in (
-                ("fp32_highest", "tf32_first_five") if edit else ("bf16",)
-            ):
+            edit = request.denoiser not in ("pruned-bf16", "pruned-int8") and (
+                request.reference_image is not None or bool(request.references)
+            )
+            allowed_precisions = (
+                ("fp32_highest", "tf32_first_five")
+                if edit
+                else (("int8",) if request.denoiser == "pruned-int8" else ("bf16",))
+            )
+            if precision is not None and precision not in allowed_precisions:
                 raise ValueError(
                     "Precision is unavailable in this task's product profile"
                 )

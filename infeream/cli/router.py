@@ -3,12 +3,13 @@
 import argparse
 from typing import Optional
 
-from infeream.cli.commands import capabilities, inspect, request
+from infeream.cli.commands import capabilities, inspect, request, video
 
 
 def main(argv: Optional[list[str]] = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="infeream", description="Plan, run and inspect streamed H3 image requests."
+        prog="infeream",
+        description="Plan, run and inspect streamed H3 image and video requests.",
     )
     commands = parser.add_subparsers(required=True)
     for name, description, configure, handler in (
@@ -17,6 +18,12 @@ def main(argv: Optional[list[str]] = None) -> None:
             "Inspect H3 capabilities on CPU",
             capabilities.arguments,
             capabilities.command,
+        ),
+        (
+            "video",
+            "Plan or run an H3 video request",
+            video.arguments,
+            video.command,
         ),
         ("run", "Execute a versioned request", request.arguments, request.run),
         ("plan", "Validate request settings on CPU", request.arguments, request.plan),

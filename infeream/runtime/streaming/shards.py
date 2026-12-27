@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Self
+from typing import Protocol, Self
 
 import torch
 from safetensors import safe_open
@@ -30,7 +30,7 @@ class TensorRange(ByteRange):
     dtype: torch.dtype
 
 
-def _coalesce(fields: Sequence[TensorRange]) -> tuple[ByteRange, ...]:
+def coalesce_ranges(fields: Sequence[TensorRange]) -> tuple[ByteRange, ...]:
     runs: list[ByteRange] = []
     for field in fields:
         if not field.size:
@@ -50,10 +50,10 @@ def _coalesce(fields: Sequence[TensorRange]) -> tuple[ByteRange, ...]:
     return tuple(runs)
 
 
-def _header(path: Path) -> tuple[dict, int, int]:
+def read_shard_header(path: Path) -> tuple[dict, int, int]:
     # Let safetensors validate offset coverage, shape sizes and format limits
     # before using the on-disk offsets for direct positional I/O.
-    with safe_open(path, framework="pt", device="cpu"):
+    with safe_open(path, framework="pt", device="cpu", backend="pread"):
         pass
     with path.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
@@ -62,6 +62,12 @@ def _header(path: Path) -> tuple[dict, int, int]:
 
 
 _DTYPES = {
+    "U8": torch.uint8,
+    "I8": torch.int8,
+    "I16": torch.int16,
+    "I32": torch.int32,
+    "I64": torch.int64,
+    "BOOL": torch.bool,
     "F64": torch.float64,
     "F32": torch.float32,
     "F16": torch.float16,
@@ -73,12 +79,33 @@ _DTYPES = {
 }
 
 
+def safetensor_dtype(code: str) -> torch.dtype | None:
+    return _DTYPES.get(code)
+
+
+class _ReadLayout(Protocol):
+    @property
+    def block_bytes(self) -> int: ...
+
+    @property
+    def dtype(self) -> torch.dtype: ...
+
+
+class _RangePlan(Protocol):
+    @property
+    def layout(self) -> _ReadLayout: ...
+
+    fields: dict[str, tuple[TensorRange, ...]]
+    runs: dict[str, tuple[ByteRange, ...]]
+    sizes: dict[Path, int]
+
+
 class ShardReadPlan:
     """Resolve block IDs to packed state ranges once for arbitrary stage order."""
 
     def __init__(
         self, template: torch.nn.Module, index: Path, prefixes: Mapping[str, str]
-    ):
+    ) -> None:
         self.layout = WeightLayout(template)
         self.fields: dict[str, tuple[TensorRange, ...]] = {}
         self.runs: dict[str, tuple[ByteRange, ...]] = {}
@@ -101,7 +128,7 @@ class ShardReadPlan:
                 name = ns + local
                 path = index.parent / weight_map[name]
                 if path not in headers:
-                    headers[path] = _header(path)
+                    headers[path] = read_shard_header(path)
                 header, data_start, file_size = headers[path]
                 self.sizes[path] = file_size
                 if name not in header:
@@ -131,16 +158,16 @@ class ShardReadPlan:
             if destination != self.layout.block_bytes:
                 raise ValueError(f"Incomplete packed state for {block}")
             self.fields[block] = tuple(fields)
-            self.runs[block] = _coalesce(fields)
+            self.runs[block] = coalesce_ranges(fields)
 
-    def open_reader(self, method: str) -> "ShardReader":
+    def open_reader(self, method: str) -> "ShardReader[ShardReadPlan]":
         return ShardReader(self, method)
 
 
-class ShardReader:
+class ShardReader[PlanT: _RangePlan]:
     """Read byte slices directly into caller-owned contiguous CPU chunks."""
 
-    def __init__(self, plan: ShardReadPlan, method: str):
+    def __init__(self, plan: PlanT, method: str) -> None:
         if method not in ("named", "mmap", "pread"):
             raise ValueError(f"Unknown shard reader {method}")
         self.plan = plan

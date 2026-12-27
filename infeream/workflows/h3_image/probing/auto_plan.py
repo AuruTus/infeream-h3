@@ -24,7 +24,7 @@ from infeream.workflows.h3_image.artifacts import (
     decoded_rgb,
     validate_output_format,
 )
-from infeream.workflows.h3_image.recommended import _worker
+from infeream.workflows.h3_image.probing.recommended import _worker
 
 
 def _snapshot(snapshot, ceiling):
@@ -141,7 +141,7 @@ def run_auto(
     gpu_budget_mib: Optional[int],
     *,
     reference_rgb_sha256: Optional[str] = None,
-):
+) -> tuple[int, dict]:
     started = monotonic()
     _validate_request(prompt, width, height)
     validate_output_format(output)

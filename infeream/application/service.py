@@ -1,13 +1,15 @@
 """Plan one H3 request without CUDA; execute through the established workflow."""
 
 import json
+import math
 import re
 from dataclasses import asdict, fields, replace
 from functools import wraps
 from inspect import signature
 from pathlib import Path
-from typing import Optional, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Optional, Protocol, get_args
 
+from infeream.adapters.h3.assets import InvalidImageCheckpoint
 from infeream.application.contracts import (
     ArtifactPublicationFailure,
     AssetError,
@@ -23,6 +25,10 @@ from infeream.application.contracts import (
     RunResult,
     StaticAdmissionError,
     UnsupportedConfiguration,
+    VideoPhaseEnvelope,
+    VideoPlan,
+    VideoRequest,
+    VideoResult,
 )
 from infeream.workflows.h3_image import _validate_request
 from infeream.workflows.h3_image.edit_policy import (
@@ -33,12 +39,35 @@ from infeream.workflows.h3_image.edit_policy import (
 from infeream.workflows.h3_image.request import run_request
 from infeream.workflows.h3_image.resource_geometry import estimate_geometry
 
+if TYPE_CHECKING:
+    from infeream.workflows.h3_video.request import SyntheticVideo
+
+_PRUNED_IMAGE_DENOISERS = ("pruned-bf16", "pruned-int8")
+_INT8_TWO_SLOT_MIN_ALLOCATOR_CAP_MIB = 3072
+_IMAGE_SPARSITY_FIELDS = (
+    "attention_mode",
+    "attention_keep_ratio",
+    "attention_q_block",
+    "attention_kv_block",
+    "attention_dense_sigma",
+    "attention_dense_boundary_blocks",
+    "attention_kv_dtype",
+    "teacache_threshold",
+    "teacache_start_step",
+    "teacache_max_consecutive",
+    "token_merge_ratio",
+    "token_merge_start_step",
+    "token_merge_boundary_blocks",
+    "token_merge_motion_threshold",
+)
+
 
 def options(policy):
     return {
         k: v
         for k, v in asdict(policy).items()
-        if k
+        if k not in _IMAGE_SPARSITY_FIELDS
+        and k
         not in (
             "mode",
             "device",
@@ -86,6 +115,55 @@ def reference_dimensions(
     return source_size, reference_canvas
 
 
+def _image_policies(policy: ExecutionPolicy) -> dict[str, Any]:
+    # The core wheel supports static planning without the optional Torch runtime.
+    # Only non-default sparsity settings require the runtime policy validators.
+    if all(
+        type(value := getattr(policy, item.name)) is type(item.default)
+        and value == item.default
+        for item in fields(ExecutionPolicy)
+        if item.name.startswith(("attention_", "teacache_", "token_merge_"))
+        and item.name != "attention_query_rows"
+    ):
+        return {}
+
+    from infeream.workflows.h3_video.request import AttentionPolicy, TeaCachePolicy
+    from infeream.workflows.h3_video.token_merge import TokenMergePolicy
+
+    try:
+        attention = AttentionPolicy(
+            mode=policy.attention_mode,
+            keep_ratio=policy.attention_keep_ratio,
+            q_block=policy.attention_q_block,
+            kv_block=policy.attention_kv_block,
+            dense_sigma=policy.attention_dense_sigma,
+            dense_boundary_blocks=policy.attention_dense_boundary_blocks,
+            kv_dtype=policy.attention_kv_dtype,
+        )
+        tea = TeaCachePolicy(
+            threshold=policy.teacache_threshold,
+            start_step=policy.teacache_start_step,
+            max_consecutive=policy.teacache_max_consecutive,
+        )
+        merge = TokenMergePolicy(
+            ratio=policy.token_merge_ratio,
+            start_step=policy.token_merge_start_step,
+            boundary_blocks=policy.token_merge_boundary_blocks,
+            motion_threshold=policy.token_merge_motion_threshold,
+        )
+    except (TypeError, ValueError) as exc:
+        raise RequestError(str(exc)) from exc
+    return {
+        name: value
+        for name, value, active in (
+            ("attention_policy", attention, attention != AttentionPolicy()),
+            ("teacache_policy", tea, tea.threshold > 0),
+            ("token_merge_policy", merge, merge.ratio > 0),
+        )
+        if active
+    }
+
+
 def plan(
     request: RequestSpec,
     policy: Optional[ExecutionPolicy] = None,
@@ -105,6 +183,34 @@ def plan(
         for v in (request.reference_image, request.diagnostics)
     ):
         raise RequestError("Request paths must be pathlib.Path objects")
+    if not isinstance(request.loras, tuple) or any(
+        not isinstance(entry, tuple)
+        or len(entry) != 2
+        or not isinstance(entry[0], Path)
+        or type(entry[1]) not in (float, int)
+        or not math.isfinite(entry[1])
+        for entry in request.loras
+    ):
+        raise RequestError("Expected LoRA (Path, finite strength) pairs")
+    if request.loras and request.denoiser not in _PRUNED_IMAGE_DENOISERS:
+        raise UnsupportedConfiguration("Image LoRA requires pruned-bf16 or pruned-int8")
+    if not isinstance(request.references, tuple) or not all(
+        isinstance(path, Path) for path in request.references
+    ):
+        raise RequestError("Expected a tuple of reference paths")
+    if request.references and request.reference_image is not None:
+        raise RequestError("Supply either references or reference_image")
+    if (
+        request.denoiser in _PRUNED_IMAGE_DENOISERS
+        and request.reference_image is not None
+    ):
+        request = replace(
+            request, references=(request.reference_image,), reference_image=None
+        )
+    elif request.denoiser not in _PRUNED_IMAGE_DENOISERS and request.references:
+        if len(request.references) != 1:
+            raise UnsupportedConfiguration("GGUF editing supports one reference")
+        request = replace(request, reference_image=request.references[0], references=())
     if not isinstance(request.prompt, str) or any(
         type(v) is not int for v in (request.width, request.height, request.seed)
     ):
@@ -116,6 +222,21 @@ def plan(
     for k, v in asdict(b).items():
         if v is not None and (type(v) is not int or v < (0 if "margin" in k else 1)):
             raise RequestError(f"Invalid budget {k}")
+    if request.denoiser in _PRUNED_IMAGE_DENOISERS:
+        _image_policies(p)
+        return _plan_pruned_bf16(request, p, b)
+    if (
+        p.attention_mode != "dense"
+        or p.teacache_threshold > 0
+        or p.token_merge_ratio > 0
+    ):
+        raise UnsupportedConfiguration(
+            "Image sparsity requires pruned-bf16 or pruned-int8"
+        )
+    if b.host_budget_mib is not None:
+        raise UnsupportedConfiguration(
+            "host_budget_mib requires pruned-bf16 or pruned-int8"
+        )
     if p.mode not in ("explicit", "auto", "recommended") or request.denoiser not in (
         "q4",
         "q8",
@@ -364,6 +485,118 @@ def plan(
     )
 
 
+def _plan_pruned_bf16(
+    request: RequestSpec, policy: ExecutionPolicy, budget: ResourceBudget
+) -> ExecutionPlan:
+    is_int8 = request.denoiser == "pruned-int8"
+    label = "Pruned INT8" if is_int8 else "Pruned BF16"
+    if request.output.suffix.lower() != ".png":
+        raise UnsupportedConfiguration(f"{label} requires PNG output")
+    if request.loras:
+        from infeream.workflows.h3_image.bf16_request import validate_bf16_loras
+
+        try:
+            validate_bf16_loras(request.pack, request.loras, denoiser=request.denoiser)
+        except InvalidImageCheckpoint as exc:
+            raise RequestError(str(exc)) from exc.__cause__
+        except OSError as exc:
+            raise AssetError(str(exc)) from exc
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
+    if request.references:
+        from infeream.workflows.h3_image.bf16_edit import inspect_references
+
+        try:
+            inspect_references(
+                request.references, request.output, request.width, request.height
+            )
+        except OSError as exc:
+            raise AssetError(str(exc)) from exc
+        except ValueError as exc:
+            raise RequestError(str(exc)) from exc
+    if any(
+        v is None
+        for v in (
+            budget.allocator_cap_mib,
+            budget.pinned_budget_mib,
+            budget.host_budget_mib,
+        )
+    ):
+        raise RequestError(f"{label} requires allocator, pinned and host budgets")
+    if (
+        budget.gpu_budget_mib is not None
+        or budget.gpu_margin_mib
+        or budget.pinned_margin_mib
+    ):
+        raise UnsupportedConfiguration(
+            f"Use explicit allocator, pinned and host budgets for {label.lower()}"
+        )
+    chunk = policy.chunk_mib
+    if type(chunk) is not int or chunk < 1:
+        raise RequestError(f"Supply a positive integer {label} staging chunk")
+    from infeream.planning.loop import pinned_allocation_bytes
+
+    if policy.dit_slots is None:
+        if (
+            is_int8
+            and policy.host_buffers in (None, 2)
+            and budget.allocator_cap_mib is not None
+            and budget.allocator_cap_mib >= _INT8_TWO_SLOT_MIN_ALLOCATOR_CAP_MIB
+            and budget.pinned_budget_mib is not None
+            and (budget.pinned_budget_mib << 20)
+            >= 3 * pinned_allocation_bytes(chunk << 20)
+        ):
+            slots = 2
+        else:
+            slots = 1
+    else:
+        slots = policy.dit_slots
+    if type(slots) is not int or slots not in (1, 2):
+        raise UnsupportedConfiguration(f"{label} dit_slots must be 1 or 2")
+    if budget.pinned_budget_mib is None or (budget.pinned_budget_mib << 20) < (
+        1 + slots
+    ) * pinned_allocation_bytes(chunk << 20):
+        raise StaticAdmissionError(
+            "Pinned budget must hold the boundary and block staging chunks"
+        )
+    required = ExecutionPolicy(
+        chunk_mib=chunk,
+        dit_dtype="int8" if is_int8 else "bf16",
+        dit_slots=slots,
+        block_row_chunk=0,
+        attention_query_rows=0,
+        host_buffers=slots,
+        packed_cache_mib=0,
+        qwen_placement="projection",
+        dit_partition="block",
+    )
+    required = replace(
+        required, **{name: getattr(policy, name) for name in _IMAGE_SPARSITY_FIELDS}
+    )
+    # None denotes an unspecified optional policy field. Mandatory controls
+    # must match even when a caller constructs an invalid dataclass dynamically.
+    optional = (
+        "dit_dtype",
+        "dit_slots",
+        "block_row_chunk",
+        "attention_query_rows",
+        "host_buffers",
+        "packed_cache_mib",
+        "qwen_placement",
+        "dit_partition",
+    )
+    for field in fields(policy):
+        value = getattr(policy, field.name)
+        if field.name in optional and value is None:
+            continue
+        expected = getattr(required, field.name)
+        if type(value) is not type(expected) or value != expected:
+            raise UnsupportedConfiguration(
+                f"Unsupported {label.lower()} policy field {field.name}"
+            )
+    return ExecutionPlan(request, policy, budget, required)
+
+
 class LegacyRenderer(Protocol):
     """Keyword render interface shared by explicit and calibrated legacy callers."""
 
@@ -409,7 +642,7 @@ def execute_explicit(
     )
 
     if arguments.get("fc1_precision") == "tf32_first_five":
-        from infeream.workflows.h3_image.edit_worker import run_isolated_edit
+        from infeream.workflows.h3_image.probing.edit_worker import run_isolated_edit
 
         if render is not run_request and render is not legacy_request:
             raise UnsupportedConfiguration(
@@ -446,7 +679,7 @@ def legacy_request(*args, **kwargs):
 
 
 def execute_auto(request: RequestSpec, policy: ExecutionPolicy, budget: ResourceBudget):
-    from infeream.workflows.h3_image.auto_plan import run_auto
+    from infeream.workflows.h3_image.probing.auto_plan import run_auto
 
     return run_auto(
         request.pack,
@@ -476,10 +709,10 @@ def execute_recommended(
 ):
     controls = (arguments, paths, anchor, gpu, pinned, gpu_margin, pinned_margin)
     if child:
-        from infeream.workflows.h3_image.single_worker import advise_and_render
+        from infeream.workflows.h3_image.probing.single_worker import advise_and_render
 
         return advise_and_render(render, *controls)
-    from infeream.workflows.h3_image.recommended import run_recommended
+    from infeream.workflows.h3_image.probing.recommended import run_recommended
 
     if single:
         return run_recommended(*controls, single_worker=True)
@@ -518,10 +751,37 @@ def execute(execution_plan: ExecutionPlan) -> RunResult:
     current = plan(execution_plan.request, execution_plan.policy, execution_plan.budget)
     r, p, b = current.request, current.selected_policy or current.policy, current.budget
     args = {
-        k: v for k, v in asdict(r).items() if v is not None or k == "diagnostics"
+        k: v
+        for k, v in asdict(r).items()
+        if k not in ("references", "loras") and (v is not None or k == "diagnostics")
     } | options(p)
     try:
-        if p.mode == "auto":
+        if r.denoiser in _PRUNED_IMAGE_DENOISERS:
+            from infeream.workflows.h3_image.bf16_request import run_bf16_request
+
+            assert type(b.allocator_cap_mib) is int and type(b.pinned_budget_mib) is int
+            assert type(b.host_budget_mib) is int and type(p.chunk_mib) is int
+            assert p.dit_slots is not None
+            report = run_bf16_request(
+                r.pack,
+                r.prompt,
+                r.output,
+                width=r.width,
+                height=r.height,
+                seed=r.seed,
+                chunk_mib=p.chunk_mib,
+                dit_slots=p.dit_slots,
+                allocator_cap_mib=b.allocator_cap_mib,
+                pinned_budget_mib=b.pinned_budget_mib,
+                host_budget_mib=b.host_budget_mib,
+                diagnostics=r.diagnostics,
+                references=r.references,
+                loras=r.loras,
+                denoiser=r.denoiser,
+                **_image_policies(p),
+            )
+            code = 0
+        elif p.mode == "auto":
             code, report = execute_auto(r, p, b)
         elif p.mode == "recommended":
             args.setdefault("dit_dtype", "fp32")
@@ -589,8 +849,330 @@ def execute(execution_plan: ExecutionPlan) -> RunResult:
         ):
             raise ArtifactPublicationFailure(str(exc)) from exc
         raise AssetError(str(exc)) from exc
+    except InvalidImageCheckpoint as exc:
+        raise RequestError(str(exc)) from exc.__cause__
     except ValueError as exc:
         if "nonfinite" in str(exc).lower():
             raise NumericalValidationFailure(str(exc)) from exc
         raise RequestError(str(exc)) from exc
     return RunResult(code, json.dumps(report), current)
+
+
+def _video_schedule(request: VideoRequest) -> tuple[float, ...]:
+    if not isinstance(request, VideoRequest) or not all(
+        isinstance(path, Path) for path in (request.checkpoint, request.output_dir)
+    ):
+        raise RequestError("Expected VideoRequest with pathlib.Path paths")
+    for paths in (request.reference_images, request.reference_videos):
+        if not isinstance(paths, tuple) or not all(
+            isinstance(path, Path) for path in paths
+        ):
+            raise RequestError(
+                "Expected reference images and videos as tuples of pathlib.Path"
+            )
+    if not isinstance(request.loras, tuple) or any(
+        not isinstance(entry, tuple)
+        or len(entry) != 2
+        or not isinstance(entry[0], Path)
+        or type(entry[1]) not in (float, int)
+        or not -math.inf < entry[1] < math.inf
+        for entry in request.loras
+    ):
+        raise RequestError("Expected LoRA (Path, finite strength) pairs")
+    for path in (request.audio_vae_checkpoint, request.output_wav, request.output_mp4):
+        if path is not None and not isinstance(path, Path):
+            raise RequestError("Expected pathlib.Path for audio VAE, WAV and MP4 paths")
+    if request.output_wav is not None and request.audio_vae_checkpoint is None:
+        raise RequestError("--output-wav requires --audio-vae-checkpoint")
+    if request.preview_gif is not None and not isinstance(request.preview_gif, Path):
+        raise RequestError("Expected a pathlib.Path GIF preview destination")
+    if request.vae_checkpoint is not None and not isinstance(
+        request.vae_checkpoint, Path
+    ):
+        raise RequestError("Expected a pathlib.Path video VAE checkpoint")
+    if request.prompt is not None:
+        if not isinstance(request.prompt, str) or not request.prompt.strip():
+            raise RequestError("Expected a nonempty prompt")
+        if request.text_encoder_pack is None:
+            raise RequestError("--prompt requires --text-encoder-pack")
+    if request.text_encoder_pack is not None and not isinstance(
+        request.text_encoder_pack, Path
+    ):
+        raise RequestError("Expected a pathlib.Path text encoder pack")
+    for name, path in (
+        ("keyframe", request.keyframe),
+        ("last-keyframe", request.last_keyframe),
+    ):
+        if path is not None:
+            if not isinstance(path, Path):
+                raise RequestError(f"Expected a pathlib.Path {name}")
+            if request.vae_checkpoint is None and not (
+                request.reference_images or request.reference_videos
+            ):
+                raise RequestError(f"--{name} requires --vae-checkpoint")
+    if (
+        request.frames == 1
+        and request.keyframe is not None
+        and request.last_keyframe is not None
+    ):
+        raise RequestError("First and last keyframes require more than one frame")
+    if request.vae_streaming and request.vae_checkpoint is None:
+        raise RequestError("--vae-streaming requires --vae-checkpoint")
+    if request.vae_device not in ("cpu", "cuda") or request.vae_dtype not in (
+        "fp32",
+        "fp16",
+        "bf16",
+    ):
+        raise UnsupportedConfiguration("Invalid video VAE device or dtype")
+    if request.vae_checkpoint is None and (
+        request.vae_device != "cpu" or request.vae_dtype != "fp32"
+    ):
+        raise UnsupportedConfiguration(
+            "Custom VAE device or dtype requires --vae-checkpoint"
+        )
+    if request.device not in ("cpu", "cuda") or request.dtype not in (
+        "float32",
+        "float16",
+        "bfloat16",
+    ):
+        raise UnsupportedConfiguration("Invalid video device or dtype")
+    if request.device == "cuda" and request.dtype == "float32":
+        raise UnsupportedConfiguration(
+            "CUDA Flash Attention requires bfloat16 or float16"
+        )
+    if any(type(n) is not int or n < 1 for n in (request.steps, request.max_bytes)):
+        raise RequestError("Expected positive integer steps and max_bytes")
+    if (
+        type(request.text_tokens) is not int
+        or request.text_tokens < 0
+        or (request.audio_tokens is not None and type(request.audio_tokens) is not int)
+    ):
+        raise RequestError("Expected nonnegative integer token counts")
+    if type(request.seed) is not int or not -(1 << 63) <= request.seed < 1 << 64:
+        raise RequestError("Invalid video seed")
+    shift = request.sigma_shift
+    if type(shift) not in (float, int) or not 0 < shift < math.inf:
+        raise RequestError("Expected a positive finite sigma_shift")
+
+    from infeream.workflows.h3_video.flow import flow_sigmas
+
+    return flow_sigmas(request.steps, shift)
+
+
+def _prepare_video(request: VideoRequest) -> tuple[VideoPlan, "SyntheticVideo"]:
+    from infeream.workflows.h3_video.request import (
+        AttentionPolicy,
+        TeaCachePolicy,
+        VideoBudget,
+        VideoPublicationError,
+        VideoRequestSpec,
+        prepare_synthetic_video,
+    )
+    from infeream.workflows.h3_video.token_merge import TokenMergePolicy
+
+    sigmas = _video_schedule(request)
+    try:
+        merge = TokenMergePolicy(
+            ratio=request.token_merge_ratio,
+            start_step=request.token_merge_start_step,
+            boundary_blocks=request.token_merge_boundary_blocks,
+            motion_threshold=request.token_merge_motion_threshold,
+        )
+        tea = TeaCachePolicy(
+            threshold=request.teacache_threshold,
+            start_step=request.teacache_start_step,
+            max_consecutive=request.teacache_max_consecutive,
+        )
+        policy = AttentionPolicy(
+            mode=request.attention_mode,
+            keep_ratio=request.attention_keep_ratio,
+            q_block=request.attention_q_block,
+            kv_block=request.attention_kv_block,
+            dense_sigma=request.attention_dense_sigma,
+            dense_boundary_blocks=request.attention_dense_boundary_blocks,
+            kv_dtype=request.attention_kv_dtype,
+        )
+    except (TypeError, ValueError) as exc:
+        raise RequestError(str(exc)) from exc
+    try:
+        spec = VideoRequestSpec(
+            request.checkpoint,
+            request.output_dir,
+            request.width,
+            request.height,
+            request.frames,
+            sigmas,
+            request.device,
+            vae_checkpoint=request.vae_checkpoint,
+            prompt=request.prompt,
+            text_encoder_pack=request.text_encoder_pack,
+            keyframe=request.keyframe,
+            last_keyframe=request.last_keyframe,
+            reference_images=request.reference_images,
+            reference_videos=request.reference_videos,
+            vae_device=request.vae_device,
+            vae_dtype=request.vae_dtype,
+            vae_streaming=request.vae_streaming,
+            preview_gif=request.preview_gif,
+            audio_vae_checkpoint=request.audio_vae_checkpoint,
+            output_wav=request.output_wav,
+            output_mp4=request.output_mp4,
+            sigma_shift=request.sigma_shift,
+            loras=request.loras,
+            attention_policy=policy,
+            teacache_policy=tea,
+            token_merge_policy=merge,
+            profile_ring=request.profile_ring,
+            host_weight_slots=request.host_weight_slots,
+        )
+        prepared = prepare_synthetic_video(
+            spec,
+            VideoBudget(
+                request.max_bytes,
+                device_bytes=request.device_bytes,
+                pinned_bytes=request.pinned_bytes,
+                host_bytes=request.host_bytes,
+            ),
+            dtype=request.dtype,
+            precision=request.precision,
+            text_tokens=request.text_tokens,
+            audio_tokens=request.audio_tokens,
+        )
+    except MemoryError as exc:
+        raise StaticAdmissionError(str(exc)) from exc
+    except VideoPublicationError as exc:
+        raise ArtifactPublicationFailure(str(exc)) from exc.__cause__
+    except OSError as exc:
+        raise AssetError(str(exc)) from exc
+    except ValueError as exc:
+        raise RequestError(str(exc)) from exc
+    estimate = prepared.estimate
+    plan = VideoPlan(
+        request,
+        sigmas,
+        2 * prepared.shapes.latents.audio.size(-1),
+        estimate.tokens,
+        estimate.sampling_bytes,
+        estimate.decode_bytes,
+        estimate.conditioning_bytes,
+        envelopes=tuple(
+            VideoPhaseEnvelope(
+                phase=row.phase,
+                device_bytes=row.device_bytes,
+                pinned_bytes=row.pinned_bytes,
+                host_bytes=row.host_bytes,
+            )
+            for row in estimate.admission.envelopes
+        )
+        if estimate.admission is not None
+        else (),
+        resident_vram_blocks=estimate.resident_vram_blocks,
+        resident_host_blocks=estimate.resident_host_blocks,
+        resident_pinned_host_blocks=estimate.resident_pinned_host_blocks,
+        resident_pageable_host_blocks=estimate.resident_pageable_host_blocks,
+        resident_attention_bytes=estimate.resident_attention_bytes,
+        persistent_weight_reader=estimate.persistent_weight_reader,
+        resident_max_heads=estimate.resident_max_heads,
+        scheduling_policy=estimate.scheduling_policy,
+        schedule_model_version=estimate.schedule_model_version,
+        host_weight_slots=estimate.host_weight_slots,
+        stream_qkv=estimate.stream_qkv,
+        peak_phase=estimate.admission.peak_phase
+        if estimate.admission is not None
+        else None,
+    )
+    return plan, prepared
+
+
+def plan_video(request: VideoRequest) -> VideoPlan:
+    """Validate checkpoint headers and exact audiovisual grid on CPU."""
+    from infeream.workflows.stage_metrics import StageRecorder
+
+    recorder = StageRecorder()
+    plan, _ = _prepare_video(request)
+    recorder.finish("planning")
+    return replace(plan, planning_metrics=recorder.phases["planning"])
+
+
+def execute_video(plan: VideoPlan) -> VideoResult:
+    """Revalidate and publish RGB PNGs and optional GIF, WAV and MP4 files.
+
+    CUDA resets process peak stats on the current device.
+    """
+    import torch
+
+    from infeream.workflows.h3_video.request import VideoPublicationError
+    from infeream.workflows.stage_metrics import StageRecorder
+
+    if not isinstance(plan, VideoPlan):
+        raise RequestError("Expected a VideoPlan")
+    r = plan.request
+    recorder = StageRecorder()
+    current, prepared = _prepare_video(r)
+    if current != plan:
+        raise RequestError("Video plan changed since admission")
+    uses_cuda = "cuda" in (r.device, r.vae_device)
+    if uses_cuda and not torch.cuda.is_available():
+        raise UnsupportedConfiguration("CUDA unavailable")
+    before = peak = after = None
+    try:
+        if uses_cuda:
+            before = torch.cuda.memory_allocated()
+            torch.cuda.reset_peak_memory_stats()
+        recorder.cuda = uses_cuda
+        recorder.finish("revalidation_and_setup")
+        result = prepared.run(r.seed)
+        teardown = StageRecorder(uses_cuda)
+        del prepared
+        if uses_cuda:
+            torch.cuda.synchronize()
+            after = torch.cuda.memory_allocated()
+        teardown.finish("teardown")
+    except (MemoryError, torch.OutOfMemoryError) as exc:
+        raise ResourceExhaustedError(str(exc)) from exc
+    except VideoPublicationError as exc:
+        raise ArtifactPublicationFailure(str(exc)) from exc.__cause__
+    except OSError as exc:
+        raise AssetError(str(exc)) from exc
+    except RuntimeError as exc:
+        raise ExecutionFailure(str(exc)) from exc
+    except ValueError as exc:
+        if "finite" in str(exc).lower():
+            raise NumericalValidationFailure(str(exc)) from exc
+        raise RequestError(str(exc)) from exc
+    stages = {
+        "planning": plan.planning_metrics,
+        **recorder.phases,
+        **result.stages,
+        **teardown.phases,
+    }
+
+    def total(key: str) -> int | None:
+        if any(key not in row for row in stages.values()):
+            return None
+        return sum(int(row[key]) for row in stages.values())
+
+    def maximum(key: str) -> int | None:
+        return max(
+            (int(row[key]) for row in stages.values() if key in row), default=None
+        )
+
+    peak = maximum("peak_allocated_bytes")
+    return VideoResult(
+        plan,
+        result.phase_seconds,
+        result.block_visits,
+        result.frame_sha256s,
+        before,
+        peak,
+        after,
+        audio_latent_shape=result.audio_latent_shape,
+        audio_latent_rms=result.audio_latent_rms,
+        audio_wav_sha256=result.audio_wav_sha256,
+        stages=stages,
+        sampler_stats=result.sampler_stats,
+        cuda_peak_reserved_bytes=maximum("peak_reserved_bytes"),
+        process_rss_high_water_bytes=maximum("process_rss_high_water_bytes"),
+        process_storage_read_bytes=total("read_bytes"),
+        process_rchar=total("rchar"),
+    )

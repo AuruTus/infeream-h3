@@ -37,6 +37,19 @@ def closure(files: dict[str, bytes]) -> list[str]:
         name = pending.pop()
         if name in seen:
             continue
+        # The upstream joint scheduler is only used for video ablations.
+        if name == "infeream.workflows.h3_video.scheduler":
+            raise ValueError(f"Checkout-only runtime dependency: {name}")
+        if set(name.split(".")) & {
+            "research",
+            "benchmarks",
+            "benchmark",
+            "policy",
+            "measured_policy",
+            "validation",
+            "image_int8_convert",
+        }:
+            raise ValueError(f"Checkout-only runtime dependency: {name}")
         if name not in modules:
             raise ValueError(f"Missing internal dependency: {name}")
         seen.add(name)
@@ -137,10 +150,19 @@ def verify_local(root: Path, lock: dict) -> None:
         raise ValueError(
             f"Unexpected or missing runtime files: {sorted(paths ^ expected.keys())}"
         )
+    sources = {}
     for p, checksum in expected.items():
         target = root / p
-        if target.resolve() != target or digest(target.read_bytes()) != checksum:
+        if (
+            target.resolve() != target
+            or digest(data := target.read_bytes()) != checksum
+        ):
             raise ValueError(f"Local upstream-source drift: {p}")
+        sources[p] = data
+    if lock["roots"] != list(ROOTS):
+        raise ValueError("Unexpected community runtime roots")
+    if extra := paths - set(closure(sources)):
+        raise ValueError(f"Unreachable runtime files: {sorted(extra)}")
 
 
 def write_sources(destination: Path, sources: dict[str, bytes]) -> None:
@@ -195,7 +217,7 @@ def main() -> None:
             args.output.mkdir()
             write_sources(args.output.resolve(), sources)
     print(
-        f"Verified {len(old['files'])} upstream modules and {len(old['additions'])} local additions at {old['commit']}"
+        f"Verified {len(old['files'])} upstream modules ({len(old['deviations'])} deviations) and {len(old['additions'])} local additions at {old['commit']}"
     )
 
 

@@ -75,6 +75,33 @@ def reference_moments(encoder: ReferenceEncoder, pixels: Tensor) -> Tensor:
 
 
 @torch.inference_mode()
+def encode_clean_reference_latent(
+    encoder: ReferenceEncoder, pixels: Tensor, *, posterior_noise: Tensor | None = None
+) -> Tensor:
+    """Sample one normalized FP32 latent, leaving packed augmentation to the sampler."""
+    dist = posterior(reference_moments(encoder, pixels).float())
+    if posterior_noise is None:
+        posterior_noise = torch.randn(
+            dist.mean.shape,
+            device="cpu",
+            dtype=torch.float32,
+            generator=torch.Generator(device="cpu").manual_seed(42),
+        )
+    if (
+        posterior_noise.shape != dist.mean.shape
+        or posterior_noise.dtype != torch.float32
+    ):
+        raise ValueError("Expected FP32 posterior noise matching reference moments")
+    sample = torch.addcmul(
+        dist.mean, dist.log_std.exp(), posterior_noise.to(dist.mean.device)
+    )
+    cfg = encoder.config
+    mean = sample.new_tensor(cfg.latents_mean).view(1, cfg.latent_channels, 1, 1)
+    std = sample.new_tensor(cfg.latents_std).view_as(mean)
+    return (sample - mean) / std
+
+
+@torch.inference_mode()
 def encode_reference_latent(
     image_directory: Path,
     pixels: Tensor,

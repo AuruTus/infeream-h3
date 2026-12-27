@@ -1,0 +1,120 @@
+{
+  "id": "c07c0547-88b4-4f55-b9a0-c52bbd83d5ef",
+  "revision": 0,
+  "last_node_id": 4,
+  "last_link_id": 3,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [40, 80],
+      "size": [300, 300],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {"name": "IMAGE", "type": "IMAGE", "links": [1], "slot_index": 0},
+        {"name": "MASK", "type": "MASK", "links": [], "slot_index": 1}
+      ],
+      "properties": {"Node name for S&R": "LoadImage"},
+      "widgets_values": [
+        "source.png",
+        "image"
+      ],
+      "title": "Choose a source image"
+    },
+    {
+      "id": 2,
+      "type": "InfereamH3VideoGenerate",
+      "pos": [410, 80],
+      "size": [425, 765],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {"name": "first_frame", "type": "IMAGE", "link": 1},
+        {"name": "last_frame", "type": "IMAGE", "link": null},
+        {"name": "reference_images", "type": "IMAGE", "link": null},
+        {"name": "reference_video", "type": "VIDEO", "link": null},
+        {"name": "additional_video", "type": "VIDEO", "link": null},
+        {"name": "runtime_settings", "type": "INFEREAM_H3_RUNTIME_SETTINGS", "link": null}
+      ],
+      "outputs": [
+        {"name": "video", "type": "VIDEO", "links": [2], "slot_index": 0},
+        {"name": "audio", "type": "AUDIO", "links": [], "slot_index": 1},
+        {"name": "runtime_report", "type": "STRING", "links": [], "slot_index": 2}
+      ],
+      "properties": {"Node name for S&R": "InfereamH3VideoGenerate"},
+      "widgets_values": [
+        "The scene comes to life as a gentle breeze moves through it. Keep the camera still.",
+        2026,
+        "fixed",
+        "video/dit.safetensors",
+        "pruned-int8",
+        "bfloat16",
+        "video/vae.safetensors",
+        "cpu",
+        "fp32",
+        true,
+        512,
+        320,
+        22,
+        4,
+        12.0,
+        false,
+        true,
+        "",
+        32768,
+        ""
+      ]
+    },
+    {
+      "id": 3,
+      "type": "GetVideoComponents",
+      "pos": [900, 80],
+      "size": [220, 130],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {"name": "video", "type": "VIDEO", "link": 2}
+      ],
+      "outputs": [
+        {"name": "images", "type": "IMAGE", "links": [3], "slot_index": 0},
+        {"name": "audio", "type": "AUDIO", "links": [], "slot_index": 1},
+        {"name": "fps", "type": "FLOAT", "links": [], "slot_index": 2},
+        {"name": "bit_depth", "type": "COMBO", "links": [], "slot_index": 3},
+        {"name": "color_space", "type": "COMBO", "links": [], "slot_index": 4}
+      ],
+      "properties": {"Node name for S&R": "GetVideoComponents"},
+      "widgets_values": []
+    },
+    {
+      "id": 4,
+      "type": "PreviewImage",
+      "pos": [1190, 80],
+      "size": [330, 300],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {"name": "images", "type": "IMAGE", "link": 3}
+      ],
+      "outputs": [
+        {"name": "images", "type": "IMAGE", "links": [], "slot_index": 0}
+      ],
+      "properties": {"Node name for S&R": "PreviewImage"},
+      "widgets_values": []
+    }
+  ],
+  "links": [
+    [1, 1, 0, 2, 0, "IMAGE"],
+    [2, 2, 0, 3, 0, "VIDEO"],
+    [3, 3, 0, 4, 0, "IMAGE"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

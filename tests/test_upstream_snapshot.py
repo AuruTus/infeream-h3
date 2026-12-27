@@ -149,3 +149,70 @@ def test_pin_uses_committed_bytes_and_dependency_closure(
     with pytest.raises(ValueError, match="Local release-source drift"):
         sync.main()
     assert model.read_text() == "local change\n"
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "infeream.cli.commands.research",
+        "infeream.workflows.h3_video.scheduler",
+        "infeream.api.benchmark",
+        "infeream.workflows.h3_image.measured_policy",
+        "infeream.adapters.h3.image_int8_convert",
+    ],
+)
+def test_checkout_only_import_aborts_snapshot(monkeypatch, target):
+    monkeypatch.setattr(sync, "ROOTS", ("infeream.cli",))
+    with pytest.raises(ValueError, match="Checkout-only"):
+        sync.closure({"infeream/cli.py": f"import {target}".encode()})
+
+
+def test_reject_unreachable_locked_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "ROOTS", ("infeream",))
+    files = {"infeream/__init__.py": b"", "infeream/unused.py": b""}
+    sync.write_sources(tmp_path, files)
+    with pytest.raises(ValueError, match="Unreachable"):
+        sync.verify_local(
+            tmp_path,
+            {
+                "roots": list(sync.ROOTS),
+                "files": {p: sync.digest(b) for p, b in files.items()},
+                "deviations": {},
+                "additions": {},
+            },
+        )
+
+
+def test_community_ownership_and_runtime_entrypoints() -> None:
+    lock = json.loads((PROJECT / "UPSTREAM.lock").read_text())
+    assert not lock["additions"]
+    assert set(lock["deviations"]) == {
+        "infeream/cli/router.py",
+        "infeream/workflows/h3_image/probing/recommended.py",
+        "infeream/application/contracts.py",
+        "infeream/application/service.py",
+        "infeream/workflows/h3_video/request.py",
+        "infeream/workflows/h3_video/sampler.py",
+        "infeream/cli/commands/request.py",
+        "infeream/cli/commands/video.py",
+        "infeream/application/inspection.py",
+        "infeream/cli/commands/inspect.py",
+        "infeream/cli/commands/capabilities.py",
+    }
+    assert all(
+        lock["files"][path] != digest for path, digest in lock["deviations"].items()
+    )
+    assert {
+        "infeream/application/service.py",
+        "infeream/cli/commands/request.py",
+        "infeream/workflows/h3_image/request.py",
+        "infeream/workflows/h3_image/session.py",
+        "infeream/workflows/h3_image/edit_decoder.py",
+        "infeream/workflows/h3_image/bf16_request.py",
+        "infeream/workflows/h3_video/audio.py",
+        "infeream/runtime/streaming/ring.py",
+        *(
+            f"infeream/workflows/h3_image/{name}.py"
+            for name in ("auto_probe", "auto_worker", "edit_worker", "single_worker")
+        ),
+    } <= lock["files"].keys()

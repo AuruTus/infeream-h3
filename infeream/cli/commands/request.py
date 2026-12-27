@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import get_args
 
-from infeream.api import assess_plan, product_profile
+from infeream.api import RequestError, assess_plan, product_profile
 from infeream.application.contracts import (
     DECODERS,
     ExecutionPlan,
@@ -15,6 +15,18 @@ from infeream.application.contracts import (
     RequestSpec,
 )
 from infeream.application.resolution import ResolvedResolution, select_resolution
+
+
+def parse_lora(value: str) -> tuple[Path, float]:
+    path, separator, strength = value.rpartition(":")
+    if not separator:
+        path = value
+    if not path.strip():
+        raise RequestError("Expected a LoRA path")
+    try:
+        return Path(path), float(strength) if separator else 1.0
+    except ValueError as exc:
+        raise RequestError(f"Invalid LoRA strength: {strength}") from exc
 
 
 def add_fc1_option(parser: argparse.ArgumentParser) -> None:
@@ -37,8 +49,23 @@ def arguments(parser: argparse.ArgumentParser) -> None:
         "--pack", type=Path, help="Local model pack for a direct request"
     )
     parser.add_argument("--prompt")
+    parser.add_argument(
+        "--lora",
+        action="append",
+        metavar="PATH[:STRENGTH]",
+        help="Stack a pruned image LoRA (repeatable, default strength 1.0)",
+    )
+    parser.add_argument("--dit-slots", type=int)
+    parser.add_argument("--allocator-cap-mib", type=int)
+    parser.add_argument("--pinned-budget-mib", type=int)
+    parser.add_argument("--host-budget-mib", type=int)
     parser.add_argument("--output", type=Path, help="Destination PNG")
-    parser.add_argument("--reference-image", type=Path, help="One RGB edit reference")
+    parser.add_argument(
+        "--reference-image",
+        type=Path,
+        action="append",
+        help="RGB edit reference, repeat in order for pruned BF16/INT8",
+    )
     parser.add_argument(
         "--size",
         type=int,
@@ -59,9 +86,42 @@ def arguments(parser: argparse.ArgumentParser) -> None:
         help="Width divided by height for megapixel generation (default 1)",
     )
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--denoiser", choices=("q4", "q8"))
+    parser.add_argument(
+        "--denoiser", choices=("q4", "q8", "pruned-bf16", "pruned-int8")
+    )
     parser.add_argument("--decoder", choices=DECODERS)
     add_fc1_option(parser)
+    parser.add_argument(
+        "--attention-mode",
+        choices=("dense", "stream_kv", "sparse_3d", "sparse_stream_kv"),
+        default=argparse.SUPPRESS,
+    )
+    parser.add_argument("--attention-keep-ratio", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--attention-q-block", type=int, default=argparse.SUPPRESS)
+    parser.add_argument("--attention-kv-block", type=int, default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--attention-dense-sigma", type=float, default=argparse.SUPPRESS
+    )
+    parser.add_argument(
+        "--attention-dense-boundary-blocks", type=int, default=argparse.SUPPRESS
+    )
+    parser.add_argument(
+        "--attention-kv-dtype", choices=("bf16", "fp8"), default=argparse.SUPPRESS
+    )
+    parser.add_argument("--teacache-threshold", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--teacache-start-step", type=int, default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--teacache-max-consecutive", type=int, default=argparse.SUPPRESS
+    )
+    parser.add_argument("--token-merge-ratio", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--token-merge-start-step", type=int, default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--token-merge-boundary-blocks", type=int, default=argparse.SUPPRESS
+    )
+    parser.add_argument(
+        "--token-merge-motion-threshold", type=float, default=argparse.SUPPRESS
+    )
+
     parser.add_argument(
         "--json", action="store_true", help="Emit the machine-readable report"
     )
@@ -75,6 +135,11 @@ def _resolve(
     resolution = None
     direct = (
         "prompt",
+        "lora",
+        "dit_slots",
+        "allocator_cap_mib",
+        "pinned_budget_mib",
+        "host_budget_mib",
         "output",
         "reference_image",
         "size",
@@ -86,8 +151,13 @@ def _resolve(
         "denoiser",
         "decoder",
     )
+    sparsity = {
+        name: value
+        for name, value in vars(args).items()
+        if name.startswith(("attention_", "teacache_", "token_merge_"))
+    }
     if args.config is not None:
-        if any(getattr(args, name) is not None for name in direct):
+        if sparsity or any(getattr(args, name) is not None for name in direct):
             raise ValueError(
                 "Use direct request flags with --pack or specify the fields in --config"
             )
@@ -101,7 +171,7 @@ def _resolve(
             height=args.height,
             megapixels=args.megapixels,
             aspect_ratio=args.aspect_ratio,
-            reference_image=args.reference_image,
+            reference_image=args.reference_image[0] if args.reference_image else None,
         )
         request = RequestSpec(
             pack=args.pack,
@@ -111,13 +181,26 @@ def _resolve(
             height=resolution.height,
             seed=2026 if args.seed is None else args.seed,
             denoiser=args.denoiser or "q4",
-            reference_image=args.reference_image,
+            references=tuple(args.reference_image or ()),
+            loras=tuple(parse_lora(value) for value in args.lora or ()),
         )
         policy, budget = product_profile(
             request,
             fc1_precision=getattr(args, "fc1_precision", "fp32_highest"),
             decoder=args.decoder or "native",
         )
+        if args.dit_slots is not None:
+            policy = replace(policy, dit_slots=args.dit_slots)
+        budget = replace(
+            budget,
+            **{
+                key: getattr(args, key)
+                for key in ("allocator_cap_mib", "pinned_budget_mib", "host_budget_mib")
+                if getattr(args, key) is not None
+            },
+        )
+    if sparsity:
+        policy = replace(policy, **sparsity)
     if hasattr(args, "fc1_precision"):
         policy = replace(policy, fc1_precision=args.fc1_precision)
     return plan(request, policy, budget), resolution

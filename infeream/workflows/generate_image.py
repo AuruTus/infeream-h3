@@ -12,6 +12,8 @@ from typing import Optional, Union
 import torch
 from torch import Tensor
 
+from infeream.graph import GraphNode, ModelDAG, TensorDependency
+from infeream.graph.loop import LoopRegion
 from infeream.module.codecs.visual import ImageCodec
 from infeream.module.denoisers.image import ImageConfig, ImageDenoiser
 from infeream.module.encoders.qwen import QwenTextEncoder
@@ -210,6 +212,47 @@ def _sample_latents(
     return state.sample(velocity)
 
 
+# Boundary tensors are bound once in the caller's velocity closure. The
+# internal DiT chain keeps its own single-pass block plan and slot fences.
+_DENOISING_BODY = ModelDAG(
+    nodes=(
+        GraphNode("projection", ("patches", "conditioning"), ("hidden",)),
+        GraphNode("modulation", ("step", "conditioning"), ("embedding",)),
+        GraphNode(
+            "block_chain", ("hidden", "embedding", "conditioning"), ("residual",)
+        ),
+        GraphNode("pdd", ("residual", "step", "conditioning"), ("velocity",)),
+        GraphNode(
+            "update", ("patches", "step", "schedule", "velocity"), ("next_patches",)
+        ),
+    ),
+    inputs=("patches", "step", "conditioning", "schedule"),
+    tensor_dependencies=(
+        TensorDependency(None, "patches", "projection", "patches"),
+        TensorDependency(None, "conditioning", "projection", "conditioning"),
+        TensorDependency(None, "step", "modulation", "step"),
+        TensorDependency(None, "conditioning", "modulation", "conditioning"),
+        TensorDependency("projection", "hidden", "block_chain", "hidden"),
+        TensorDependency("modulation", "embedding", "block_chain", "embedding"),
+        TensorDependency(None, "conditioning", "block_chain", "conditioning"),
+        TensorDependency("block_chain", "residual", "pdd", "residual"),
+        TensorDependency(None, "step", "pdd", "step"),
+        TensorDependency(None, "conditioning", "pdd", "conditioning"),
+        TensorDependency(None, "patches", "update", "patches"),
+        TensorDependency(None, "step", "update", "step"),
+        TensorDependency(None, "schedule", "update", "schedule"),
+        TensorDependency("pdd", "velocity", "update", "velocity"),
+    ),
+)
+
+
+def h3_denoising_loop(iterations: int) -> LoopRegion:
+    """Describe one request's repeated H3 velocity and packed solver update."""
+    return LoopRegion(
+        _DENOISING_BODY, iterations, "patches", ("update", "next_patches"), "step"
+    )
+
+
 @dataclass
 class _ImageSampling:
     patches: Tensor
@@ -228,14 +271,18 @@ class _ImageSampling:
         velocity: Callable[[int, Tensor], Tensor],
         on_step: Optional[Callable[[int, Tensor], None]] = None,
     ) -> Tensor:
-        patches = self.patches
-        for step, time in enumerate(self.times):
+        region = h3_denoising_loop(len(self.times))
+
+        def execute_step(step: int, patches: Tensor) -> Tensor:
+            time = self.times[step]
             clean = patches + (1 - time) * velocity(step, patches).float()
             ratio = self.schedule[step + 1] / self.schedule[step]
             patches = ratio * patches + (1 - ratio) * clean
             if on_step is not None:
                 on_step(step, self._unpack(patches))
-        return self._unpack(patches)
+            return patches
+
+        return self._unpack(region.run(self.patches, execute_step))
 
     def _unpack(self, patches: Tensor) -> Tensor:
         gh, gw = self.grid

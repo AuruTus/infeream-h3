@@ -4,8 +4,10 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from time import monotonic
+from typing import Union
 
 from infeream.planning.allocator_evidence import unused_native_counters
 from infeream.planning.q4_admission import POLICY_FIELDS, measured_policy_fields
@@ -25,7 +27,7 @@ from infeream.workflows.h3_image.artifacts import (
 def _worker(options: dict, reports=(), *, module=None, expandable=False):
     # Keep a source checkout or --target wheel ahead of any other installation
     # and suppress Python's implicit import from the caller's working directory.
-    package_root = Path(__file__).resolve().parents[3]
+    package_root = Path(__file__).resolve().parents[4]
     entries = [
         str(package_root),
         *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)),
@@ -186,16 +188,16 @@ def _check_advice(common, advice, entry=None):
 
 
 def run_recommended(
-    arguments,
-    paths,
-    anchor,
-    gpu,
-    pinned,
-    gpu_margin,
-    pinned_margin,
+    arguments: dict,
+    paths: Iterable[Union[str, Path]],
+    anchor: str,
+    gpu: int,
+    pinned: int,
+    gpu_margin: int,
+    pinned_margin: int,
     *,
-    single_worker=False,
-):
+    single_worker: bool = False,
+) -> tuple[int, dict]:
     started = monotonic()
     cap = gpu - gpu_margin
     pin_limit = pinned - pinned_margin
